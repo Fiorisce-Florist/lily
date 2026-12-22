@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ShopHero } from "./sections/shop-hero";
 import { ShopToolbar } from "./sections/shop-toolbar";
 import { ShopSidebar } from "./sections/shop-sidebar";
@@ -52,13 +53,22 @@ export default function ShopModule({
   initialCategory,
   availableCategories = [],
   availableTags = [],
+  filterStats,
+  resultCount,
+  pageSize,
 }: {
   bouquets: Bouquet[];
   initialOccasion?: string;
   initialCategory?: string;
   availableCategories?: { id: string; name: string; slug: string }[];
   availableTags?: { id: string; name: string; slug: string; type: string }[];
+  filterStats: { maxPrice: number; sizes: string[] };
+  resultCount: number;
+  pageSize: number;
 }) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
   const options = React.useMemo<FilterOptions>(() => {
     return {
       categories: availableCategories.map((c) => c.name).sort(),
@@ -70,37 +80,54 @@ export default function ShopModule({
         .filter((t) => t.type === "COLOR")
         .map((t) => t.name)
         .sort(),
-      flowers: [...new Set(bouquets.flatMap((b) => b.flowers || []))].sort(),
-      sizes: [...new Set(bouquets.flatMap((b) => (b.variants || []).map((v) => v.name)))].sort(
-        (a, b) => {
-          const order = ["s", "m", "l", "xl"];
-          const indexA = order.indexOf(a.toLowerCase());
-          const indexB = order.indexOf(b.toLowerCase());
-          if (indexA !== -1 && indexB !== -1) return indexA - indexB;
-          if (indexA !== -1) return -1;
-          if (indexB !== -1) return 1;
-          return a.localeCompare(b);
-        }
-      ),
-      maxPrice: Math.max(0, ...bouquets.map((b) => Number(b.price) || 0)),
+      flowers: availableTags
+        .filter((tag) => tag.type === "FLOWER")
+        .map((tag) => tag.name)
+        .sort(),
+      sizes: [...filterStats.sizes].sort((a, b) => {
+        const order = ["s", "m", "l", "xl"];
+        const indexA = order.indexOf(a.toLowerCase());
+        const indexB = order.indexOf(b.toLowerCase());
+        if (indexA !== -1 && indexB !== -1) return indexA - indexB;
+        if (indexA !== -1) return -1;
+        if (indexB !== -1) return 1;
+        return a.localeCompare(b);
+      }),
+      maxPrice: filterStats.maxPrice,
     };
-  }, [bouquets, availableCategories, availableTags]);
+  }, [availableCategories, availableTags, filterStats]);
 
-  const [query, setQuery] = React.useState("");
-  const [sort, setSort] = React.useState<SortKey>("featured");
-  const [currentPage, setCurrentPage] = React.useState(1);
-  const ITEMS_PER_PAGE = 24;
-
+  const [query, setQuery] = React.useState(() => searchParams.get("q") ?? "");
+  const [sort, setSort] = React.useState<SortKey>(() => {
+    const value = searchParams.get("sort") as SortKey | null;
+    return value && ["featured", "price-asc", "price-desc", "newest", "bestseller"].includes(value)
+      ? value
+      : "featured";
+  });
+  const [currentPage, setCurrentPage] = React.useState(() => {
+    const value = Number(searchParams.get("page"));
+    return Number.isInteger(value) && value > 0 ? value : 1;
+  });
   const [filters, setFilters] = React.useState<FilterState>(() => {
     const initFilters = { ...DEFAULT_FILTERS };
-    let hasInit = false;
+
+    const list = (key: string) =>
+      (searchParams.get(key) ?? "")
+        .split(",")
+        .map((value) => value.trim())
+        .filter(Boolean);
+    const matchNames = (values: string[], candidates: string[]) =>
+      values
+        .map((value) =>
+          candidates.find((candidate) => candidate.toLowerCase() === value.toLowerCase())
+        )
+        .filter((value): value is string => Boolean(value));
 
     if (initialOccasion) {
       const occasionStr = initialOccasion.toLowerCase();
       const matched = options.occasions.find((o) => o.toLowerCase() === occasionStr);
       if (matched) {
         initFilters.occasions = [matched];
-        hasInit = true;
       }
     }
 
@@ -112,12 +139,77 @@ export default function ShopModule({
       )?.category;
       if (matchedCat) {
         initFilters.categories = [matchedCat];
-        hasInit = true;
       }
     }
 
-    return hasInit ? initFilters : DEFAULT_FILTERS;
+    const categoryValues = list("category");
+    if (categoryValues.length > 0) {
+      initFilters.categories = categoryValues
+        .map(
+          (value) =>
+            availableCategories.find(
+              (category) =>
+                category.slug.toLowerCase() === value.toLowerCase() ||
+                category.name.toLowerCase() === value.toLowerCase()
+            )?.name
+        )
+        .filter((value): value is string => Boolean(value));
+    }
+    const occasionValues = list("occasion");
+    if (occasionValues.length)
+      initFilters.occasions = matchNames(occasionValues, options.occasions);
+    const colorValues = list("color");
+    if (colorValues.length) initFilters.colors = matchNames(colorValues, options.colors);
+    const flowerValues = list("flower");
+    if (flowerValues.length) initFilters.flowers = matchNames(flowerValues, options.flowers);
+    const sizeValues = list("size");
+    if (sizeValues.length) initFilters.sizes = matchNames(sizeValues, options.sizes);
+    const minPrice = Number(searchParams.get("minPrice"));
+    const maxPrice = Number(searchParams.get("maxPrice"));
+    initFilters.priceRange = [
+      Number.isFinite(minPrice) && minPrice >= 0 ? minPrice : 0,
+      Number.isFinite(maxPrice) && maxPrice >= 0 ? maxPrice : Math.max(options.maxPrice, 1),
+    ];
+    initFilters.availability = searchParams.get("stock") === "in" ? "in-stock" : "all";
+
+    return initFilters;
   });
+
+  React.useEffect(() => {
+    const timeout = window.setTimeout(() => {
+      const params = new URLSearchParams();
+      if (query.trim()) params.set("q", query.trim());
+      if (sort !== "featured") params.set("sort", sort);
+      if (currentPage > 1) params.set("page", String(currentPage));
+      const categorySlugs = filters.categories.map(
+        (name) => availableCategories.find((category) => category.name === name)?.slug ?? name
+      );
+      if (categorySlugs.length) params.set("category", categorySlugs.join(","));
+      if (filters.occasions.length) params.set("occasion", filters.occasions.join(","));
+      if (filters.colors.length) params.set("color", filters.colors.join(","));
+      if (filters.flowers.length) params.set("flower", filters.flowers.join(","));
+      if (filters.sizes.length) params.set("size", filters.sizes.join(","));
+      if (filters.availability === "in-stock") params.set("stock", "in");
+      if (filters.priceRange[0] > 0) params.set("minPrice", String(filters.priceRange[0]));
+      if (filters.priceRange[1] < options.maxPrice) {
+        params.set("maxPrice", String(filters.priceRange[1]));
+      }
+      const nextUrl = params.size ? `${pathname}?${params}` : pathname;
+      const currentUrl = searchParams.size ? `${pathname}?${searchParams}` : pathname;
+      if (nextUrl !== currentUrl) router.replace(nextUrl, { scroll: false });
+    }, 250);
+    return () => window.clearTimeout(timeout);
+  }, [
+    availableCategories,
+    currentPage,
+    filters,
+    options.maxPrice,
+    pathname,
+    query,
+    router,
+    searchParams,
+    sort,
+  ]);
 
   const handleQueryChange = React.useCallback((q: string) => {
     setQuery(q);
@@ -134,89 +226,15 @@ export default function ShopModule({
 
   const [viewMode, setViewMode] = React.useState<"grid" | "list">("grid");
 
-  const filtered = React.useMemo(() => {
-    let result = [...bouquets];
-
-    // Search — name and occasion only (flower type uses sidebar)
-    if (query.trim()) {
-      const q = query.toLowerCase();
-      result = result.filter(
-        (b) =>
-          b.name.toLowerCase().includes(q) ||
-          b.occasion.toLowerCase().includes(q) ||
-          b.tags.some((t) => t.toLowerCase().includes(q))
-      );
-    }
-
-    // Category filter
-    if (filters.categories.length > 0) {
-      result = result.filter((b) => b.category && filters.categories.includes(b.category));
-    }
-
-    // Occasion filter
-    if (filters.occasions.length > 0) {
-      result = result.filter((b) => filters.occasions.includes(b.occasion));
-    }
-
-    // Flower filter
-    if (filters.flowers.length > 0) {
-      result = result.filter((b) => b.flowers.some((f) => filters.flowers.includes(f)));
-    }
-
-    // Color filter
-    if (filters.colors.length > 0) {
-      result = result.filter((b) => b.colors.some((c) => filters.colors.includes(c)));
-    }
-
-    // Size filter
-    if (filters.sizes.length > 0) {
-      result = result.filter((b) => b.variants?.some((v) => filters.sizes.includes(v.name)));
-    }
-
-    // Price range
-    result = result.filter(
-      (b) => b.price >= filters.priceRange[0] && b.price <= filters.priceRange[1]
-    );
-
-    // Availability
-    if (filters.availability === "in-stock") {
-      result = result.filter((b) => b.inStock);
-    }
-
-    // Sort
-    switch (sort) {
-      case "price-asc":
-        result.sort((a, b) => a.price - b.price);
-        break;
-      case "price-desc":
-        result.sort((a, b) => b.price - a.price);
-        break;
-      case "newest":
-        result.sort((a, b) => String(b.id).localeCompare(String(a.id)));
-        break;
-      case "bestseller":
-        result.sort((a, b) => b.soldCount - a.soldCount);
-        break;
-      default:
-        break;
-    }
-
-    return result;
-  }, [query, sort, filters, bouquets]);
-
   const activeFilterCount =
     filters.occasions.length +
     filters.flowers.length +
     filters.colors.length +
     filters.sizes.length +
     (filters.availability !== "all" ? 1 : 0) +
-    (filters.priceRange[0] > 0 || filters.priceRange[1] < 1000000 ? 1 : 0);
+    (filters.priceRange[0] > 0 || filters.priceRange[1] < options.maxPrice ? 1 : 0);
 
-  const totalPages = Math.ceil(filtered.length / ITEMS_PER_PAGE);
-  const paginatedBouquets = filtered.slice(
-    (currentPage - 1) * ITEMS_PER_PAGE,
-    currentPage * ITEMS_PER_PAGE
-  );
+  const totalPages = Math.ceil(resultCount / pageSize);
 
   return (
     <div className="min-h-screen bg-cornsilk-100 dark:bg-neutral-950">
@@ -224,7 +242,7 @@ export default function ShopModule({
 
       <div className="container mx-auto px-4 py-10 sm:px-6 lg:px-8">
         <ShopToolbar
-          resultCount={filtered.length}
+          resultCount={resultCount}
           sort={sort}
           onSortChange={handleSortChange}
           viewMode={viewMode}
@@ -247,7 +265,7 @@ export default function ShopModule({
 
           {/* Product grid */}
           <div className="flex-1 min-w-0 flex flex-col gap-8 pb-12">
-            <ShopGrid bouquets={paginatedBouquets} viewMode={viewMode} />
+            <ShopGrid bouquets={bouquets} viewMode={viewMode} />
 
             {totalPages > 1 && (
               <Pagination>

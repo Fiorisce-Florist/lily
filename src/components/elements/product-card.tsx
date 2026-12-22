@@ -1,5 +1,6 @@
 import * as React from "react";
 import Link from "next/link";
+import Image from "next/image";
 import { ShoppingBag } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -53,10 +54,11 @@ export function ProductCard({ product, list, className }: ProductCardProps) {
           {product.image ? (
             <>
               {!imgLoaded && <Skeleton className="absolute inset-0" />}
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
+              <Image
                 src={product.image}
                 alt={product.name}
+                fill
+                sizes="128px"
                 onLoad={() => setImgLoaded(true)}
                 className={cn(
                   "h-full w-full object-contain transition-all duration-500 group-hover:scale-105",
@@ -144,10 +146,11 @@ export function ProductCard({ product, list, className }: ProductCardProps) {
         {product.image ? (
           <>
             {!imgLoaded && <Skeleton className="absolute inset-0 rounded-none" />}
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
+            <Image
               src={product.image}
               alt={product.name}
+              fill
+              sizes="(max-width: 640px) 100vw, (max-width: 1280px) 50vw, 33vw"
               onLoad={() => setImgLoaded(true)}
               className={cn(
                 "h-full w-full object-contain transition-all duration-500 group-hover:scale-105",

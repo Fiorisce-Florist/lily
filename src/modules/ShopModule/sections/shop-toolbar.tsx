@@ -15,6 +15,7 @@ import { ShopSidebar } from "./shop-sidebar";
 import type { SortKey, FilterState } from "../index";
 import { cn } from "@/lib/utils";
 import { useLanguage } from "@/config/use-language";
+import type { FilterOptions } from "../index";
 
 interface ShopToolbarProps {
   resultCount: number;
@@ -25,8 +26,7 @@ interface ShopToolbarProps {
   activeFilterCount: number;
   filters: FilterState;
   onFiltersChange: (f: FilterState) => void;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  options: any; // Using any or importing FilterOptions from index
+  options: FilterOptions;
 }
 
 export function ShopToolbar({
@@ -96,7 +96,7 @@ export function ShopToolbar({
                   colors: [],
                   flowers: [],
                   sizes: [],
-                  priceRange: [0, 1000000],
+                  priceRange: [0, options.maxPrice],
                   availability: "all",
                 })
               }
