@@ -3,6 +3,7 @@ import { headers } from "next/headers";
 
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { profileSchema, addressSchema, uuid } from "@/lib/contracts";
 import { revalidatePath } from "next/cache";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -72,7 +73,7 @@ export async function getProfile(): Promise<{
       error: null,
     };
   } catch (error) {
-    console.error("Error fetching profile:", error);
+    console.error("Error fetching profile:", error instanceof Error ? error.name : "UnknownError");
     return { profile: null, error: "Failed to load profile." };
   }
 }
@@ -85,7 +86,9 @@ export async function updateProfile(data: UpdateProfileData): Promise<{
   const session = await auth.api.getSession({ headers: await headers() });
   if (!session?.user?.id) return { error: "Not authenticated." };
 
-  if (!data.name?.trim()) return { error: "Name is required." };
+  const parsed = profileSchema.safeParse(data);
+  if (!parsed.success) return { error: "Invalid profile input." };
+  data = parsed.data;
 
   try {
     await prisma.user.update({
@@ -99,7 +102,7 @@ export async function updateProfile(data: UpdateProfileData): Promise<{
     revalidatePath("/profile");
     return { error: null };
   } catch (error) {
-    console.error("Error updating profile:", error);
+    console.error("Error updating profile:", error instanceof Error ? error.name : "UnknownError");
     return { error: "Failed to update profile." };
   }
 }
@@ -132,7 +135,10 @@ export async function getUserAddresses(): Promise<{
       error: null,
     };
   } catch (error) {
-    console.error("Error fetching addresses:", error);
+    console.error(
+      "Error fetching addresses:",
+      error instanceof Error ? error.name : "UnknownError"
+    );
     return { addresses: [], error: "Failed to load addresses." };
   }
 }
@@ -146,6 +152,9 @@ export async function saveAddress(
   if (!session?.user?.id) return { error: "Not authenticated." };
 
   try {
+    const parsed = addressSchema.safeParse(data);
+    if (!parsed.success) return { error: "Invalid address input." };
+    data = parsed.data;
     // If it's the first address, make it default
     const count = await prisma.checkoutAddress.count({
       where: { userId: session.user.id, isHidden: false },
@@ -211,7 +220,7 @@ export async function saveAddress(
     revalidatePath("/profile");
     return { error: null };
   } catch (error) {
-    console.error("Error saving address:", error);
+    console.error("Error saving address:", error instanceof Error ? error.name : "UnknownError");
     return { error: "Failed to save address." };
   }
 }
@@ -219,6 +228,7 @@ export async function saveAddress(
 // ─── setDefaultAddress ────────────────────────────────────────────────────────
 
 export async function setDefaultAddress(id: string): Promise<{ error: string | null }> {
+  if (!uuid.safeParse(id).success) return { error: "Invalid address." };
   const session = await auth.api.getSession({ headers: await headers() });
   if (!session?.user?.id) return { error: "Not authenticated." };
 
@@ -243,7 +253,10 @@ export async function setDefaultAddress(id: string): Promise<{ error: string | n
     revalidatePath("/profile");
     return { error: null };
   } catch (error) {
-    console.error("Error setting default address:", error);
+    console.error(
+      "Error setting default address:",
+      error instanceof Error ? error.name : "UnknownError"
+    );
     return { error: "Failed to set default address." };
   }
 }
@@ -251,6 +264,7 @@ export async function setDefaultAddress(id: string): Promise<{ error: string | n
 // ─── deleteAddress ────────────────────────────────────────────────────────────
 
 export async function deleteAddress(id: string): Promise<{ error: string | null }> {
+  if (!uuid.safeParse(id).success) return { error: "Invalid address." };
   const session = await auth.api.getSession({ headers: await headers() });
   if (!session?.user?.id) return { error: "Not authenticated." };
 
@@ -290,7 +304,7 @@ export async function deleteAddress(id: string): Promise<{ error: string | null 
     revalidatePath("/profile");
     return { error: null };
   } catch (error) {
-    console.error("Error deleting address:", error);
+    console.error("Error deleting address:", error instanceof Error ? error.name : "UnknownError");
     return { error: "Failed to delete address." };
   }
 }

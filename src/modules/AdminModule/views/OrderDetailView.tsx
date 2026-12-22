@@ -16,14 +16,9 @@ import {
 import { Loader2 } from "lucide-react";
 import { formatLongDate, formatPrice } from "@/lib/formatters";
 
-const ORDER_STATUSES = [
-  "PENDING",
-  "PAID",
-  "PROCESSING",
-  "SHIPPED",
-  "COMPLETED",
-  "CANCELLED",
-] as const;
+import type { adminGetOrder } from "@/app/actions/admin";
+import { canFulfill } from "@/lib/payment-state";
+const ORDER_STATUSES = ["PROCESSING", "SHIPPED", "COMPLETED"] as const;
 
 function formatJson(value: unknown) {
   if (value === null || value === undefined) return "null";
@@ -39,15 +34,24 @@ function JsonBlock({ value }: { value: unknown }) {
 }
 
 // Minimal types for the view based on adminGetOrder
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function OrderDetailView({ order }: { order: any }) {
+export function OrderDetailView({
+  order,
+}: {
+  order: NonNullable<Awaited<ReturnType<typeof adminGetOrder>>["order"]>;
+}) {
   const router = useRouter();
   const [isUpdating, setIsUpdating] = React.useState(false);
 
   const handleStatusChange = async (value: string) => {
     setIsUpdating(true);
-    const result = await adminUpdateOrderStatus(order.id, value);
-    setIsUpdating(false);
+    let result: { error: string | null };
+    try {
+      result = await adminUpdateOrderStatus(order.id, value);
+    } catch {
+      result = { error: "Could not update order." };
+    } finally {
+      setIsUpdating(false);
+    }
     if (result.error) {
       toast.error(result.error);
     } else {
@@ -92,8 +96,7 @@ export function OrderDetailView({ order }: { order: any }) {
               </h2>
             </div>
             <div className="divide-y divide-neutral-200 dark:divide-neutral-800">
-              {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
-              {order.items.map((item: any) => (
+              {order.items.map((item) => (
                 <div key={item.id} className="p-6 flex gap-4">
                   <div className="flex-1 space-y-1">
                     <p className="font-medium text-neutral-900 dark:text-white">
@@ -128,11 +131,11 @@ export function OrderDetailView({ order }: { order: any }) {
             </div>
           </div>
 
-          {order.notes && (
+          {order.messageCard && (
             <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl p-6 shadow-sm">
               <h2 className="font-fraunces font-medium mb-2">Customer Notes</h2>
               <p className="text-sm font-inter text-neutral-600 dark:text-neutral-300 whitespace-pre-wrap">
-                {order.notes}
+                {order.messageCard}
               </p>
             </div>
           )}
@@ -141,8 +144,7 @@ export function OrderDetailView({ order }: { order: any }) {
             <h2 className="font-fraunces font-medium mb-4">Payment Provider Logs</h2>
             {order.checkoutLogs?.length > 0 ? (
               <div className="space-y-4">
-                {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
-                {order.checkoutLogs.map((log: any) => (
+                {order.checkoutLogs.map((log) => (
                   <div
                     key={log.id}
                     className="rounded-xl border border-neutral-200 p-4 dark:border-neutral-800"
@@ -190,10 +192,9 @@ export function OrderDetailView({ order }: { order: any }) {
 
           <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl p-6 shadow-sm">
             <h2 className="font-fraunces font-medium mb-4">Payment Event Logs</h2>
-            {order.payment?.logs?.length > 0 ? (
+            {order.payment && order.payment.logs.length > 0 ? (
               <div className="space-y-3">
-                {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
-                {order.payment.logs.map((log: any) => (
+                {order.payment.logs.map((log) => (
                   <details
                     key={log.id}
                     className="rounded-xl border border-neutral-200 p-4 dark:border-neutral-800"
@@ -217,12 +218,17 @@ export function OrderDetailView({ order }: { order: any }) {
             <h2 className="font-fraunces font-medium">Order Status</h2>
             <div className="flex items-center gap-2">
               {isUpdating && <Loader2 className="h-4 w-4 animate-spin text-neutral-400" />}
-              <Select value={order.status} onValueChange={handleStatusChange} disabled={isUpdating}>
+              <p className="text-sm">{order.status}</p>
+              <Select
+                value=""
+                onValueChange={handleStatusChange}
+                disabled={isUpdating || !ORDER_STATUSES.some((s) => canFulfill(order.status, s))}
+              >
                 <SelectTrigger className="w-full font-inter">
                   <SelectValue placeholder="Status" />
                 </SelectTrigger>
                 <SelectContent>
-                  {ORDER_STATUSES.map((s) => (
+                  {ORDER_STATUSES.filter((s) => canFulfill(order.status, s)).map((s) => (
                     <SelectItem key={s} value={s}>
                       {s}
                     </SelectItem>
