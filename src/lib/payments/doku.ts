@@ -1,6 +1,9 @@
+import "server-only";
+import { z } from "zod";
 import crypto from "node:crypto";
 
 import type { CreateCheckoutInput, CreateCheckoutResult, PaymentProvider } from "./types";
+import { PaymentConfigurationError } from "./types";
 
 const CHECKOUT_TARGET = "/checkout/v1/payment";
 
@@ -22,20 +25,15 @@ interface DokuCheckoutResponse {
 }
 
 function getDokuBaseUrl() {
+  if (
+    process.env.E2E_TEST_MODE === "true" &&
+    process.env.NODE_ENV !== "production" &&
+    process.env.DOKU_TEST_ORIGIN === "http://127.0.0.1:3099"
+  )
+    return process.env.DOKU_TEST_ORIGIN;
   return process.env.DOKU_IS_PRODUCTION === "true"
     ? "https://api.doku.com"
     : "https://api-sandbox.doku.com";
-}
-
-function maskValue(value: string, visible = 6) {
-  if (!value) return "<empty>";
-  if (value.length <= visible) return "*".repeat(value.length);
-  return `${value.slice(0, visible)}...${value.slice(-4)}`;
-}
-
-function log(label: string, data: unknown) {
-  // Server actions & route handlers surface console logs to Vercel runtime logs.
-  console.log(`[doku-checkout] ${label}`, typeof data === "string" ? data : JSON.stringify(data));
 }
 
 function getClientId() {
@@ -54,11 +52,6 @@ function getPaymentMethodTypes() {
     .split(",")
     .map((method) => method.trim())
     .filter(Boolean);
-}
-
-function formatProviderMessage(message?: string | string[]) {
-  if (Array.isArray(message)) return message.join(", ");
-  return message;
 }
 
 function sanitizeDokuText(value: string | undefined, fallback: string) {
@@ -90,7 +83,7 @@ export function createDokuSignature({
   requestId: string;
   requestTimestamp: string;
   requestTarget: string;
-  digest: string;
+  digest?: string;
   secretKey: string;
 }) {
   const component = [
@@ -98,7 +91,7 @@ export function createDokuSignature({
     `Request-Id:${requestId}`,
     `Request-Timestamp:${requestTimestamp}`,
     `Request-Target:${requestTarget}`,
-    `Digest:${digest}`,
+    ...(digest ? [`Digest:${digest}`] : []),
   ].join("\n");
 
   const hmac = crypto.createHmac("sha256", secretKey).update(component).digest("base64");
@@ -135,7 +128,10 @@ export function verifyDokuSignature({
     secretKey,
   });
 
-  return crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected));
+  const suppliedBuffer = Buffer.from(signature);
+  const expectedBuffer = Buffer.from(expected);
+  if (suppliedBuffer.length !== expectedBuffer.length) return false;
+  return crypto.timingSafeEqual(suppliedBuffer, expectedBuffer);
 }
 
 function normalizePhone(phone: string) {
@@ -167,13 +163,7 @@ export class DokuPaymentProvider implements PaymentProvider {
     const secretKey = getSecretKey();
 
     if (!clientId || !secretKey) {
-      log("config_error", {
-        message: "Payment provider credentials are not configured.",
-        clientIdPresent: Boolean(clientId),
-        secretKeyPresent: Boolean(secretKey),
-        isProduction: process.env.DOKU_IS_PRODUCTION === "true",
-      });
-      throw new Error("Payment provider credentials are not configured.");
+      throw new PaymentConfigurationError("Payment provider credentials are not configured.");
     }
 
     const body = JSON.stringify({
@@ -218,7 +208,7 @@ export class DokuPaymentProvider implements PaymentProvider {
       },
     });
 
-    const requestId = crypto.randomUUID();
+    const requestId = input.requestId ?? crypto.randomUUID();
     const requestTimestamp = toDokuTimestamp();
     const digest = createDokuDigest(body);
     const signature = createDokuSignature({
@@ -230,27 +220,6 @@ export class DokuPaymentProvider implements PaymentProvider {
       secretKey,
     });
 
-    const baseUrl = getDokuBaseUrl();
-    log("request", {
-      url: `${baseUrl}${CHECKOUT_TARGET}`,
-      isProduction: process.env.DOKU_IS_PRODUCTION === "true",
-      clientId: maskValue(clientId),
-      secretKey: maskValue(secretKey),
-      requestId,
-      requestTimestamp,
-      requestTarget: CHECKOUT_TARGET,
-      orderNumber: input.orderNumber,
-      amount: input.amount,
-      lineItemCount: input.lineItems.length,
-      customer: {
-        id: input.customer.id,
-        email: input.customer.email,
-        phone: input.customer.phone,
-        name: input.customer.firstName,
-      },
-    });
-    log("request_body", body);
-
     const response = await fetch(`${getDokuBaseUrl()}${CHECKOUT_TARGET}`, {
       method: "POST",
       headers: {
@@ -261,76 +230,70 @@ export class DokuPaymentProvider implements PaymentProvider {
         Signature: signature,
       },
       body,
+      signal: AbortSignal.timeout(15000),
     });
 
-    const responseText = await response.text();
-    let data: DokuCheckoutResponse = {};
-    try {
-      data = responseText ? (JSON.parse(responseText) as DokuCheckoutResponse) : {};
-    } catch {
-      log("response_parse_error", {
-        status: response.status,
-        statusText: response.statusText,
-        rawBody: responseText,
-      });
-    }
-
+    if (!response.ok) throw new Error("DOKU checkout request could not be confirmed.");
+    const data = (await response.json()) as DokuCheckoutResponse;
     const checkoutUrl = data.response?.payment?.url;
     const tokenId = data.response?.payment?.token_id;
-
-    log("response", {
-      status: response.status,
-      statusText: response.statusText,
-      hasCheckoutUrl: Boolean(checkoutUrl),
-      hasTokenId: Boolean(tokenId),
-      message: data.message,
-      error: data.error,
-      errorMessages: data.error_messages,
+    if (!checkoutUrl || !tokenId) throw new Error("Invalid DOKU checkout response.");
+    const url = new URL(checkoutUrl);
+    if (
+      url.protocol !== "https:" ||
+      !(url.hostname === "doku.com" || url.hostname.endsWith(".doku.com"))
+    )
+      throw new Error("Invalid payment URL.");
+    return { provider: "DOKU", checkoutUrl, transactionId: tokenId, raw: {} };
+  }
+  async getStatus(identifier: string) {
+    const clientId = getClientId(),
+      secretKey = getSecretKey();
+    if (!clientId || !secretKey) throw new Error("DOKU credentials missing.");
+    const target = `/orders/v1/status/${encodeURIComponent(identifier)}`;
+    const requestId = crypto.randomUUID(),
+      requestTimestamp = toDokuTimestamp();
+    const signature = createDokuSignature({
+      clientId,
+      requestId,
+      requestTimestamp,
+      requestTarget: target,
+      secretKey,
     });
-    log("response_body", responseText);
-
-    if (!response.ok || !checkoutUrl || !tokenId) {
-      log("checkout_failed", {
-        orderNumber: input.orderNumber,
-        httpStatus: response.status,
-        rawResponse: responseText,
-        requestBody: body,
-        signatureComponents: {
-          clientId: maskValue(clientId),
-          requestId,
-          requestTimestamp,
-          requestTarget: CHECKOUT_TARGET,
-          digest,
-        },
-      });
-      const providerMessage =
-        data.error_messages?.join(", ") ||
-        data.error?.message ||
-        formatProviderMessage(data.message) ||
-        "Failed to create payment session.";
-      const providerCode = data.error?.code ? ` (${data.error.code})` : "";
-      const message = `Payment provider error${providerCode}: ${providerMessage} [HTTP ${response.status}]`;
-      const error = new Error(message);
-      // Attach raw payload for upstream logging in the server action catch block.
-      (
-        error as Error & { rawResponse?: string; requestBody?: string; httpStatus?: number }
-      ).rawResponse = responseText;
-      (
-        error as Error & { rawResponse?: string; requestBody?: string; httpStatus?: number }
-      ).requestBody = body;
-      (
-        error as Error & { rawResponse?: string; requestBody?: string; httpStatus?: number }
-      ).httpStatus = response.status;
-      throw error;
-    }
-
-    log("checkout_success", { orderNumber: input.orderNumber, tokenId, checkoutUrl });
-
+    const response = await fetch(`${getDokuBaseUrl()}${target}`, {
+      headers: {
+        "Client-Id": clientId,
+        "Request-Id": requestId,
+        "Request-Timestamp": requestTimestamp,
+        Signature: signature,
+      },
+      signal: AbortSignal.timeout(10000),
+      cache: "no-store",
+    });
+    if (response.status === 404) return null;
+    if (!response.ok) throw new Error("DOKU status unavailable.");
+    const raw: unknown = await response.json();
+    const data = dokuStatusSchema.parse(raw);
+    if (
+      data.order.invoice_number !== identifier &&
+      data.transaction.original_request_id !== identifier
+    )
+      throw new Error("DOKU invoice mismatch.");
     return {
-      provider: "DOKU",
-      checkoutUrl,
-      transactionId: tokenId,
-      raw: data,
+      status: data.transaction.status,
+      amount: Number(data.order.amount),
+      method: normalizeDokuPaymentMethod(data.channel?.id),
+      paidAt: data.transaction.date ? new Date(data.transaction.date) : undefined,
     };
   }
 }
+
+const dokuStatusSchema = z.object({
+  order: z.object({ invoice_number: z.string(), amount: z.coerce.number().finite().nonnegative() }),
+  transaction: z.object({
+    status: z.string(),
+    date: z.string().datetime({ offset: true }).optional(),
+    original_request_id: z.string().optional(),
+  }),
+  channel: z.object({ id: z.string() }).optional(),
+});
