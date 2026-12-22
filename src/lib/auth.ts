@@ -3,6 +3,7 @@ import { prismaAdapter } from "better-auth/adapters/prisma";
 import { prisma } from "./prisma";
 
 export const auth = betterAuth({
+  secret: process.env.AUTH_SECRET ?? process.env.BETTER_AUTH_SECRET,
   baseURL: process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000",
   database: prismaAdapter(prisma, {
     provider: "postgresql",
@@ -23,6 +24,7 @@ export const auth = betterAuth({
         required: false,
       },
       role: {
+        input: false,
         type: "string",
         required: false,
         defaultValue: "CUSTOMER",

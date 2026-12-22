@@ -163,6 +163,7 @@ export function NewsFormView({ initialData }: { initialData?: InitialData }) {
                   options={{
                     multiple: false,
                     resourceType: "image",
+                    folder: "fiorisce/news",
                   }}
                 >
                   {({ open }) => {

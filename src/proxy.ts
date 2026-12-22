@@ -2,6 +2,7 @@ import { auth } from "@/lib/auth";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { headers } from "next/headers";
+import { getSafeCallbackUrl } from "@/lib/safe-callback-url";
 
 export async function proxy(request: NextRequest) {
   const session = await auth.api.getSession({ headers: await headers() });
@@ -15,7 +16,8 @@ export async function proxy(request: NextRequest) {
 
   if (pathname.startsWith("/login") || pathname.startsWith("/register")) {
     if (session) {
-      return NextResponse.redirect(new URL("/", request.url));
+      const callbackUrl = getSafeCallbackUrl(request.nextUrl.searchParams.get("callbackUrl"));
+      return NextResponse.redirect(new URL(callbackUrl, request.url));
     }
   }
 

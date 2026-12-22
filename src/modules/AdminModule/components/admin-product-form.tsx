@@ -370,6 +370,7 @@ export function AdminProductForm({
                   options={{
                     multiple: false,
                     resourceType: "image",
+                    folder: "fiorisce/products",
                   }}
                 >
                   {({ open }) => {
@@ -519,6 +520,7 @@ export function AdminProductForm({
                         options={{
                           multiple: false,
                           resourceType: "image",
+                          folder: "fiorisce/products",
                         }}
                       >
                         {({ open }) => {

@@ -1,3 +1,6 @@
+import { z } from "zod";
+import { readBody, httpError } from "@/server/http";
+import { conciergeActor, consumeRateLimit } from "@/server/rate-limit";
 import { NextResponse } from "next/server";
 
 import { prisma } from "@/lib/prisma";
@@ -7,7 +10,6 @@ const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 const DEFAULT_MODEL = "google/gemini-3.7-flash";
 const MAX_MESSAGES = 8;
 const MAX_PRODUCTS = 48;
-
 type ConciergeMessage = {
   role: "user" | "assistant";
   content: string;
@@ -185,7 +187,32 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "AI concierge is not configured." }, { status: 503 });
   }
 
-  const body = (await request.json().catch(() => ({}))) as ConciergeRequest;
+  let allowed = false;
+  try {
+    allowed = await consumeRateLimit(await conciergeActor());
+  } catch {
+    return NextResponse.json({ error: "AI service temporarily unavailable." }, { status: 503 });
+  }
+  if (!allowed) {
+    return NextResponse.json(
+      { error: "Too many requests. Please wait a moment and try again." },
+      { status: 429, headers: { "Retry-After": "60" } }
+    );
+  }
+
+  let body: ConciergeRequest;
+  try {
+    body = z
+      .object({
+        language: z.enum(["EN", "ID"]).optional(),
+        messages: z
+          .array(z.object({ role: z.enum(["user", "assistant"]), content: z.string().max(1200) }))
+          .max(8),
+      })
+      .parse(await readBody(request));
+  } catch (e) {
+    return httpError(e);
+  }
   const language = body.language === "ID" ? "ID" : "EN";
   const messages = sanitizeMessages(body.messages);
 
@@ -217,6 +244,7 @@ export async function POST(request: Request) {
           ...messages,
         ],
       }),
+      signal: AbortSignal.timeout(20000),
       cache: "no-store",
     });
 
@@ -224,7 +252,7 @@ export async function POST(request: Request) {
       const providerBody = await response.text();
       console.error("OpenRouter concierge error", {
         status: response.status,
-        body: providerBody.slice(0, 2000),
+        responseBytes: providerBody.length,
       });
       throw new Error("OpenRouter request failed");
     }
@@ -257,7 +285,7 @@ export async function POST(request: Request) {
       recommendations,
     });
   } catch (error) {
-    console.error("AI concierge failed", error);
+    console.error("AI concierge failed", error instanceof Error ? error.name : "UnknownError");
 
     return NextResponse.json(
       {
