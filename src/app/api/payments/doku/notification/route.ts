@@ -1,123 +1,59 @@
 import { NextResponse } from "next/server";
-import type { Prisma } from "@prisma/client";
-
-import { prisma } from "@/lib/prisma";
 import { normalizeDokuPaymentMethod, verifyDokuSignature } from "@/lib/payments";
-
-const REQUEST_TARGET = "/api/payments/doku/notification";
-
-function toPrismaJson(value: unknown): Prisma.InputJsonValue {
-  return JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
-}
-
-interface DokuNotification {
-  order?: {
-    invoice_number?: string;
-    amount?: number | string;
-    status?: string;
-  };
-  transaction?: {
-    status?: string;
-    date?: string;
-    original_request_id?: string;
-  };
-  service?: {
-    id?: string;
-  };
-  acquirer?: {
-    id?: string;
-  };
-  channel?: {
-    id?: string;
-  };
-}
-
-function toPaymentStatus(status?: string, orderStatus?: string) {
-  const normalized = (status ?? orderStatus ?? "").toUpperCase();
-  if (normalized === "SUCCESS") return "PAID";
-  if (normalized === "FAILED") return "FAILED";
-  if (normalized === "EXPIRED" || normalized === "ORDER_EXPIRED") return "EXPIRED";
-  return "PENDING";
-}
-
-function toOrderStatus(paymentStatus: string) {
-  if (paymentStatus === "PAID") return "PAID";
-  if (paymentStatus === "FAILED" || paymentStatus === "EXPIRED") return "CANCELLED";
-  return "PENDING";
-}
-
+import { dokuNotificationSchema } from "@/lib/doku-notification";
+import { applyPayment } from "@/server/orders/transitions";
+import { httpError } from "@/server/http";
 export async function POST(request: Request) {
-  const rawBody = await request.text();
-  const clientId = request.headers.get("Client-Id") ?? "";
-  const requestId = request.headers.get("Request-Id") ?? "";
-  const requestTimestamp = request.headers.get("Request-Timestamp") ?? "";
-  const signature = request.headers.get("Signature") ?? "";
-
-  if (
-    !verifyDokuSignature({
-      body: rawBody,
-      clientId,
+  try {
+    const reader = request.body?.getReader();
+    let length = 0;
+    const parts: Uint8Array[] = [];
+    if (reader)
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        length += value.length;
+        if (length > 24000) {
+          await reader.cancel();
+          return NextResponse.json({ error: "Body too large" }, { status: 413 });
+        }
+        parts.push(value);
+      }
+    const body = Buffer.concat(parts).toString("utf8");
+    const requestId = request.headers.get("Request-Id") ?? "";
+    const requestTimestamp = request.headers.get("Request-Timestamp") ?? "";
+    if (
+      !requestId ||
+      requestId.length > 128 ||
+      !Number.isFinite(Date.parse(requestTimestamp)) ||
+      !verifyDokuSignature({
+        body,
+        clientId: request.headers.get("Client-Id") ?? "",
+        requestId,
+        requestTimestamp,
+        requestTarget: "/api/payments/doku/notification",
+        signature: request.headers.get("Signature") ?? "",
+      })
+    )
+      return NextResponse.json({ error: "Invalid signature or metadata" }, { status: 401 });
+    let raw: unknown;
+    try {
+      raw = JSON.parse(body);
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
+    }
+    const payload = dokuNotificationSchema.parse(raw);
+    await applyPayment({
+      orderNumber: payload.order.invoice_number,
       requestId,
-      requestTimestamp,
-      requestTarget: REQUEST_TARGET,
-      signature,
-    })
-  ) {
-    return NextResponse.json({ error: "Invalid signature" }, { status: 401 });
+      status: payload.transaction?.status ?? payload.order.status ?? "UNKNOWN",
+      amount: payload.order.amount,
+      method: normalizeDokuPaymentMethod(payload.channel?.id),
+      paidAt: payload.transaction?.date ? new Date(payload.transaction.date) : undefined,
+      source: "DOKU_WEBHOOK",
+    });
+    return NextResponse.json({ status: "OK" });
+  } catch (error) {
+    return httpError(error);
   }
-
-  const payload = JSON.parse(rawBody) as DokuNotification;
-  const orderNumber = payload.order?.invoice_number;
-
-  if (!orderNumber) {
-    return NextResponse.json({ error: "Missing invoice number" }, { status: 400 });
-  }
-
-  const paymentStatus = toPaymentStatus(payload.transaction?.status, payload.order?.status);
-  const orderStatus = toOrderStatus(paymentStatus);
-  const paymentMethod = normalizeDokuPaymentMethod(payload.channel?.id);
-
-  const order = await prisma.order.findUnique({
-    where: { orderNumber },
-    include: { payment: true },
-  });
-
-  if (!order?.payment) {
-    return NextResponse.json({ error: "Order payment not found" }, { status: 404 });
-  }
-
-  await prisma.$transaction([
-    prisma.payment.update({
-      where: { id: order.payment.id },
-      data: {
-        status: paymentStatus,
-        paymentMethod,
-        paidAt:
-          paymentStatus === "PAID" && payload.transaction?.date
-            ? new Date(payload.transaction.date)
-            : undefined,
-      },
-    }),
-    prisma.paymentLog.create({
-      data: {
-        paymentId: order.payment.id,
-        payload: toPrismaJson({
-          provider: "DOKU",
-          paymentMethod,
-          requestId,
-          service: payload.service?.id,
-          acquirer: payload.acquirer?.id,
-          channel: payload.channel?.id,
-          transactionStatus: payload.transaction?.status,
-          raw: payload,
-        }),
-      },
-    }),
-    prisma.order.update({
-      where: { id: order.id },
-      data: { status: orderStatus },
-    }),
-  ]);
-
-  return NextResponse.json({ status: "OK" });
 }

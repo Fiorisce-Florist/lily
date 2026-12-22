@@ -2,16 +2,13 @@
 
 import * as React from "react";
 import Link from "next/link";
-import Image from "next/image";
+
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   CreditCard,
   ChevronLeft,
   Loader2,
-  Package,
   MapPin,
-  PlusCircle,
-  CheckCircle2,
   Calendar as CalendarIcon,
   Clock,
   AlertTriangle,
@@ -40,33 +37,28 @@ import {
 import { ScrollArea } from "@/components/ui/scroll-area";
 
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+
 import { Label } from "@/components/ui/label";
-import { Separator } from "@/components/ui/separator";
-import { Skeleton } from "@/components/ui/skeleton";
+
 import { Textarea } from "@/components/ui/textarea";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Checkbox } from "@/components/ui/checkbox";
 import { toast } from "sonner";
 import { useCart } from "@/context/cart-context";
 import { useSession } from "@/lib/auth-client";
+import { useCheckoutAttempt } from "./hooks/use-checkout-attempt";
 import { createOrder } from "@/app/actions/orders";
 import type { CreateOrderFormData } from "@/app/actions/orders";
 import type { ProfileData, AddressData } from "@/app/actions/profile";
 import { formatPrice } from "@/lib/formatters";
 import { useLanguage } from "@/config/use-language";
 import { trackEvent } from "@/lib/analytics";
+import { calculatePaperBags, getPackagingSize } from "@/lib/paper-bag";
+import { pickupTimeError } from "@/lib/pickup-time";
+import { getJakartaDateKey } from "@/lib/pickup-availability";
 import { isDateKeyInPickupWindow } from "@/lib/pickup-availability";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
-
-function parsePickupDateTime(date: string, time?: string) {
-  if (!date || !time) return null;
-  const [year, month, day] = date.split("-").map(Number);
-  const [hour, minute] = time.split(":").map(Number);
-  if (!year || !month || !day || hour === undefined || minute === undefined) return null;
-  return new Date(year, month - 1, day, hour, minute, 0, 0);
-}
 
 function getPickupValidationMessage(
   date: string,
@@ -87,403 +79,22 @@ function getPickupValidationMessage(
   }
   if (!time) return messages.pickupTimeRequired;
 
-  const pickupAt = parsePickupDateTime(date, time);
-  if (!pickupAt || Number.isNaN(pickupAt.getTime())) {
-    return messages.pickupTimeInvalid;
-  }
-
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const selectedDay = new Date(pickupAt.getFullYear(), pickupAt.getMonth(), pickupAt.getDate());
-  if (selectedDay < today) return messages.pickupPast;
-
-  const openingAt = new Date(pickupAt);
-  openingAt.setHours(10, 0, 0, 0);
-  const closingAt = new Date(pickupAt);
-  closingAt.setHours(20, 0, 0, 0);
-  if (pickupAt < openingAt || pickupAt > closingAt) {
-    return messages.pickupHours;
-  }
-
-  const minimumPickupAt = new Date(now.getTime() + 3 * 60 * 60 * 1000);
-  if (pickupAt < minimumPickupAt) {
-    return messages.pickupMinimum;
-  }
-
-  return null;
+  const code = pickupTimeError(date, time);
+  return code
+    ? {
+        date: messages.pickupDateRequired,
+        time: messages.pickupTimeInvalid,
+        past: messages.pickupPast,
+        hours: messages.pickupHours,
+        minimum: messages.pickupMinimum,
+      }[code]
+    : null;
 }
 
 // ─── Order Summary Panel ──────────────────────────────────────────────────────
 
-function OrderSummaryPanel({
-  isLoading,
-  subtotal,
-  items,
-  deliveryMethod,
-  includePaperBag,
-}: {
-  isLoading: boolean;
-  subtotal: number;
-  items: {
-    id: string;
-    productId: string;
-    quantity: number;
-    price: number;
-    size?: string;
-    stems?: number | null;
-    product: {
-      name: string;
-      images: { imageUrl: string; isPrimary: boolean }[];
-      variants?: { variantName: string; stemsQuantity?: number | null }[];
-      category?: { slug: string } | null;
-    };
-  }[];
-  deliveryMethod: "PICKUP" | "GOSEND" | "FIORISCE_DELIVERY";
-  includePaperBag: boolean;
-}) {
-  const { dictionary } = useLanguage();
-  let paperBagCost = 0;
-  const paperBagsDetails: { productName: string; label: string; count: number; cost: number }[] =
-    [];
-  let hasItemAboveL = false;
-
-  const getVariantSize = (vName: string) => {
-    const v = vName.toLowerCase().trim();
-    if (
-      v.includes("xl") ||
-      v.includes("xxl") ||
-      v.includes("jumbo") ||
-      v.includes("extra large") ||
-      v.includes("x-large")
-    )
-      return "above_l";
-    if (v === "l" || v === "large" || v.startsWith("l ") || v.endsWith(" l") || v.includes("large"))
-      return "l";
-    if (
-      v === "m" ||
-      v === "medium" ||
-      v.startsWith("m ") ||
-      v.endsWith(" m") ||
-      v.includes("medium")
-    )
-      return "m";
-    if (v === "s" || v === "small" || v.startsWith("s ") || v.endsWith(" s") || v.includes("small"))
-      return "s";
-    return "below_s";
-  };
-
-  for (const item of items) {
-    const vName = item.size || item.product?.variants?.[0]?.variantName || "";
-    if (getVariantSize(vName) === "above_l") {
-      hasItemAboveL = true;
-    }
-  }
-
-  if (includePaperBag || deliveryMethod === "GOSEND") {
-    for (const item of items) {
-      const vName = item.size || item.product?.variants?.[0]?.variantName || "";
-      const size = getVariantSize(vName);
-
-      let costPerBag = 0;
-      let label = "";
-
-      if (size === "above_l") {
-        continue;
-      } else if (size === "l") {
-        costPerBag = 8000;
-        label = "Large";
-      } else if (size === "m") {
-        costPerBag = 7000;
-        label = "Medium";
-      } else {
-        costPerBag = 5000;
-        label = "Small";
-      }
-
-      paperBagCost += costPerBag * item.quantity;
-      const existing = paperBagsDetails.find(
-        (p) => p.productName === item.product.name && p.label === label
-      );
-      if (existing) {
-        existing.count += item.quantity;
-        existing.cost += costPerBag * item.quantity;
-      } else {
-        paperBagsDetails.push({
-          productName: item.product.name,
-          label,
-          count: item.quantity,
-          cost: costPerBag * item.quantity,
-        });
-      }
-    }
-  }
-
-  const subtotalWithBag = subtotal + paperBagCost;
-  const total = subtotalWithBag;
-
-  if (isLoading) {
-    return (
-      <div className="rounded-3xl border border-cornsilk-200 bg-white dark:border-neutral-800 dark:bg-neutral-900 overflow-hidden shadow-sm p-6 space-y-4">
-        <Skeleton className="h-6 w-40 rounded" />
-        {[1, 2].map((i) => (
-          <div key={i} className="flex items-center gap-3">
-            <Skeleton className="h-12 w-12 rounded-lg shrink-0" />
-            <div className="flex-1 space-y-1">
-              <Skeleton className="h-4 w-full rounded" />
-              <Skeleton className="h-3 w-1/2 rounded" />
-            </div>
-            <Skeleton className="h-4 w-16 rounded" />
-          </div>
-        ))}
-        <Skeleton className="h-px w-full" />
-        <Skeleton className="h-12 w-full rounded-2xl" />
-      </div>
-    );
-  }
-
-  return (
-    <div className="rounded-3xl border border-cornsilk-200 bg-white dark:border-neutral-800 dark:bg-neutral-900 overflow-hidden shadow-sm">
-      <div className="bg-linear-to-r from-camel-100 to-cornsilk-100 dark:from-neutral-800 dark:to-neutral-800 px-6 py-4 border-b border-cornsilk-200 dark:border-neutral-700">
-        <h2 className="text-h5 font-fraunces font-semibold text-neutral-900 dark:text-cornsilk-100">
-          {dictionary.cart.orderSummary}
-        </h2>
-      </div>
-
-      <div className="p-6 space-y-4">
-        {/* Items */}
-        <div className="space-y-3 max-h-60 overflow-y-auto pr-1">
-          {items.map((item) => {
-            const image = item.product.images[0]?.imageUrl ?? "";
-            return (
-              <div key={item.id} className="flex items-center gap-3">
-                <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-cornsilk-100 dark:bg-neutral-800">
-                  {image ? (
-                    <Image
-                      src={image}
-                      alt={item.product.name}
-                      fill
-                      className="object-cover"
-                      sizes="48px"
-                    />
-                  ) : (
-                    <div className="h-full w-full flex items-center justify-center">
-                      <Package className="h-5 w-5 text-neutral-300" />
-                    </div>
-                  )}
-                </div>
-                <div className="flex-1 min-w-0">
-                  <p className="text-b5 font-inter font-medium text-neutral-900 dark:text-cornsilk-100 truncate">
-                    {item.product.name}
-                  </p>
-                  <p className="text-b6 font-inter text-neutral-500 dark:text-neutral-400">
-                    {item.size || item.product?.variants?.[0]?.variantName ? (
-                      <span className="mr-2 border-r border-neutral-300 dark:border-neutral-700 pr-2">
-                        Size:{" "}
-                        <span className="uppercase">
-                          {item.size || item.product?.variants?.[0]?.variantName}
-                        </span>
-                      </span>
-                    ) : null}
-                    {(() => {
-                      const selectedVariant =
-                        item.product?.variants?.find((v) => v.variantName === item.size) ||
-                        item.product?.variants?.[0];
-                      const displayStems = item.stems ?? selectedVariant?.stemsQuantity;
-                      return displayStems ? (
-                        <span className="mr-2 border-r border-neutral-300 dark:border-neutral-700 pr-2">
-                          Stems: {displayStems}
-                        </span>
-                      ) : null;
-                    })()}
-                    x{item.quantity}
-                  </p>
-                </div>
-                <span className="text-b5 font-jetbrains text-neutral-800 dark:text-cornsilk-200 shrink-0">
-                  {formatPrice(item.price * item.quantity)}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-
-        <Separator />
-
-        <div className="space-y-2 text-b5 font-inter">
-          <div className="flex justify-between text-neutral-600 dark:text-neutral-400">
-            <span>{dictionary.common.subtotal}</span>
-            <span className="font-jetbrains">{formatPrice(subtotal)}</span>
-          </div>
-          {(includePaperBag || deliveryMethod === "GOSEND") && paperBagsDetails.length > 0 && (
-            <>
-              {paperBagsDetails.map((bag, idx) => (
-                <div
-                  key={idx}
-                  className="flex justify-between text-neutral-600 dark:text-neutral-400"
-                >
-                  <span>
-                    Paper Bag ({bag.label}) - {bag.productName} (x{bag.count})
-                  </span>
-                  <span className="font-jetbrains">{formatPrice(bag.cost)}</span>
-                </div>
-              ))}
-            </>
-          )}
-          <div className="flex justify-between text-neutral-600 dark:text-neutral-400">
-            <span>{dictionary.checkout.deliveryMethod}</span>
-            <span className="font-jetbrains text-olive-600 dark:text-olive-400">
-              {deliveryMethod === "GOSEND"
-                ? hasItemAboveL
-                  ? "GoCar (Ordered by User)"
-                  : "GoSend (Ordered by User)"
-                : deliveryMethod === "FIORISCE_DELIVERY"
-                  ? "Fiorisce Delivery"
-                  : "Pick Up"}
-            </span>
-          </div>
-        </div>
-
-        <Separator />
-
-        <div className="flex justify-between items-center">
-          <span className="text-h5 font-fraunces font-semibold text-neutral-900 dark:text-cornsilk-100">
-            {dictionary.common.total}
-          </span>
-          <span className="text-h5 font-jetbrains font-bold text-neutral-900 dark:text-cornsilk-100">
-            {formatPrice(total)}
-          </span>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// ─── Field component ──────────────────────────────────────────────────────────
-
-function Field({
-  id,
-  label,
-  required,
-  type = "text",
-  placeholder,
-  value,
-  onChange,
-  className,
-  min,
-  max,
-  step,
-}: {
-  id: string;
-  label: string;
-  required?: boolean;
-  type?: string;
-  placeholder?: string;
-  value: string;
-  onChange: (v: string) => void;
-  className?: string;
-  min?: string;
-  max?: string;
-  step?: string;
-}) {
-  return (
-    <div className={`space-y-2 ${className ?? ""}`}>
-      <Label htmlFor={id}>
-        {label}
-        {required && <span className="text-blush-500 ml-0.5">*</span>}
-      </Label>
-      <Input
-        id={id}
-        type={type}
-        required={required}
-        placeholder={placeholder}
-        value={value}
-        min={min}
-        max={max}
-        step={step}
-        onChange={(e) => onChange(e.target.value)}
-      />
-    </div>
-  );
-}
-
-// ─── Saved Address Picker ─────────────────────────────────────────────────────
-
-function SavedAddressPicker({
-  addresses,
-  selectedId,
-  onSelect,
-  onUseNew,
-}: {
-  addresses: AddressData[];
-  selectedId: string | null;
-  onSelect: (addr: AddressData) => void;
-  onUseNew: () => void;
-}) {
-  if (addresses.length === 0) return null;
-
-  return (
-    <div className="space-y-3">
-      <p className="text-b6 font-inter font-semibold uppercase tracking-widest text-neutral-400 dark:text-neutral-500">
-        Saved addresses
-      </p>
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        {addresses.map((addr) => {
-          const isSelected = selectedId === addr.id;
-          return (
-            <button
-              key={addr.id}
-              type="button"
-              onClick={() => onSelect(addr)}
-              className={`w-full text-left rounded-2xl border-2 p-4 transition-all duration-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-blush-400 ${
-                isSelected
-                  ? "border-blush-400 bg-blush-50/60 dark:bg-blush-900/10 dark:border-blush-700"
-                  : "border-neutral-200 dark:border-neutral-700 hover:border-blush-300 dark:hover:border-blush-800 bg-white dark:bg-neutral-900"
-              }`}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <MapPin
-                  className={`h-4 w-4 mt-0.5 shrink-0 ${
-                    isSelected ? "text-blush-500" : "text-neutral-400 dark:text-neutral-500"
-                  }`}
-                />
-                {isSelected && <CheckCircle2 className="h-4 w-4 text-blush-500 shrink-0" />}
-              </div>
-              <address className="not-italic mt-2 text-b5 font-inter leading-relaxed">
-                <p className="font-semibold text-neutral-900 dark:text-cornsilk-100">
-                  {addr.recipientName}
-                </p>
-                <p className="text-neutral-600 dark:text-neutral-400">{addr.address}</p>
-                <p className="text-neutral-600 dark:text-neutral-400">
-                  {addr.city}, {addr.postalCode}
-                </p>
-                <p className="text-neutral-400 dark:text-neutral-500 text-b6">{addr.phone}</p>
-              </address>
-            </button>
-          );
-        })}
-
-        {/* "Enter a new address" option */}
-        <button
-          type="button"
-          onClick={onUseNew}
-          className={`w-full text-left rounded-2xl border-2 border-dashed p-4 transition-all duration-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-blush-400 flex flex-col items-center justify-center gap-2 min-h-30 ${
-            selectedId === null
-              ? "border-blush-400 bg-blush-50/60 dark:bg-blush-900/10 dark:border-blush-700"
-              : "border-neutral-200 dark:border-neutral-700 hover:border-blush-300 dark:hover:border-blush-800"
-          }`}
-        >
-          <PlusCircle
-            className={`h-5 w-5 ${selectedId === null ? "text-blush-500" : "text-neutral-400"}`}
-          />
-          <span className="text-b5 font-inter font-medium text-neutral-600 dark:text-neutral-400">
-            Enter a new address
-          </span>
-        </button>
-      </div>
-    </div>
-  );
-}
-
-// ─── Main Module ──────────────────────────────────────────────────────────────
+import { Field, SavedAddressPicker } from "./components/address-fields";
+import { OrderSummaryPanel } from "./components/order-summary";
 
 interface CheckoutModuleProps {
   profile: ProfileData | null;
@@ -503,6 +114,10 @@ export function CheckoutModule({ profile, addresses, openPickupDates }: Checkout
 
   // Filter items based on URL query parameter `?items=id1,id2`
   const selectedItemIdsParam = searchParams.get("items");
+  const checkoutPath = React.useMemo(() => {
+    const query = searchParams.toString();
+    return query ? `/checkout?${query}` : "/checkout";
+  }, [searchParams]);
   const selectedItemIds = React.useMemo(() => {
     return selectedItemIdsParam ? selectedItemIdsParam.split(",") : [];
   }, [selectedItemIdsParam]);
@@ -526,6 +141,7 @@ export function CheckoutModule({ profile, addresses, openPickupDates }: Checkout
   const [isProcessing, setIsProcessing] = React.useState(false);
   const [isTermsModalOpen, setIsTermsModalOpen] = React.useState(false);
   const [isTermsAccepted, setIsTermsAccepted] = React.useState(false);
+  const checkoutAttemptId = useCheckoutAttempt();
   const checkoutStartedTracked = React.useRef(false);
   const t = dictionary.termsAndConditions;
 
@@ -544,6 +160,7 @@ export function CheckoutModule({ profile, addresses, openPickupDates }: Checkout
 
   // ── Form state ─────────────────────────────────────────────────────────
   const [form, setForm] = React.useState<CreateOrderFormData>({
+    checkoutAttemptId: "",
     firstName: initialFirst,
     lastName: initialLast,
     email: initialEmail,
@@ -643,48 +260,23 @@ export function CheckoutModule({ profile, addresses, openPickupDates }: Checkout
     items.length > 0 && items.every((i) => i.product.category?.slug === "papan-bunga");
 
   const hasItemAboveL = React.useMemo(() => {
-    const getVariantSize = (vName: string) => {
-      const v = vName.toLowerCase().trim();
-      if (
-        v.includes("xl") ||
-        v.includes("xxl") ||
-        v.includes("jumbo") ||
-        v.includes("extra large") ||
-        v.includes("x-large")
-      )
-        return "above_l";
-      if (
-        v === "l" ||
-        v === "large" ||
-        v.startsWith("l ") ||
-        v.endsWith(" l") ||
-        v.includes("large")
-      )
-        return "l";
-      if (
-        v === "m" ||
-        v === "medium" ||
-        v.startsWith("m ") ||
-        v.endsWith(" m") ||
-        v.includes("medium")
-      )
-        return "m";
-      if (
-        v === "s" ||
-        v === "small" ||
-        v.startsWith("s ") ||
-        v.endsWith(" s") ||
-        v.includes("small")
-      )
-        return "s";
-      return "below_s";
-    };
-    for (const item of items) {
-      const vName = item.size || item.product?.variants?.[0]?.variantName || "";
-      if (getVariantSize(vName) === "above_l") return true;
-    }
-    return false;
+    return items.some((item) => {
+      const variantName = item.size || item.product.variants?.[0]?.variantName;
+      return getPackagingSize(variantName) === "oversized";
+    });
   }, [items]);
+
+  const checkoutTotal = React.useMemo(() => {
+    const bagTotal = calculatePaperBags(
+      items.map((item) => ({
+        productName: item.product.name,
+        variantName: item.size || item.product.variants?.[0]?.variantName,
+        quantity: item.quantity,
+      })),
+      form.includePaperBag || form.deliveryMethod === "GOSEND"
+    ).total;
+    return subtotal + bagTotal;
+  }, [form.deliveryMethod, form.includePaperBag, items, subtotal]);
 
   React.useEffect(() => {
     if (isPapanBungaOnly && form.deliveryMethod !== "FIORISCE_DELIVERY") {
@@ -761,19 +353,24 @@ export function CheckoutModule({ profile, addresses, openPickupDates }: Checkout
     try {
       const payload = {
         ...form,
+        checkoutAttemptId: checkoutAttemptId.get() ?? crypto.randomUUID(),
         addressId: selectedAddressId,
         selectedItemIds: items.map((i) => i.id),
       };
+      checkoutAttemptId.set(payload.checkoutAttemptId);
+      checkoutAttemptId.persist();
       const result = await createOrder(payload);
 
       if (result.error) {
         trackEvent("order_create_failed", {
-          reason: result.error,
+          reason: result.errorCode ?? "unknown_order_error",
           delivery_method: form.deliveryMethod,
           cart_subtotal: subtotal,
           item_count: itemCount,
         });
         toast.error(result.error);
+        if (result.errorCode !== "CHECKOUT_IN_PROGRESS") checkoutAttemptId.clear();
+        else if (result.orderNumber) router.push(`/orders/${result.orderNumber}`);
         await refetch();
         return;
       }
@@ -789,6 +386,7 @@ export function CheckoutModule({ profile, addresses, openPickupDates }: Checkout
         payment_provider: "doku",
         payment_redirect_available: Boolean(result.paymentUrl),
       });
+      checkoutAttemptId.clear();
       toast.success("Order placed successfully! Redirecting…");
       if (result.paymentUrl) {
         isRedirectingToPayment = true;
@@ -805,6 +403,7 @@ export function CheckoutModule({ profile, addresses, openPickupDates }: Checkout
       await refetch();
       router.push(`/orders/${result.orderNumber}`);
     } catch {
+      checkoutAttemptId.persist();
       trackEvent("order_create_failed", {
         reason: "unexpected_client_error",
         delivery_method: form.deliveryMethod,
@@ -831,7 +430,7 @@ export function CheckoutModule({ profile, addresses, openPickupDates }: Checkout
             Please log in to checkout.
           </p>
           <Button variant="primary" asChild>
-            <Link href="/login?callbackUrl=/checkout">Sign In</Link>
+            <Link href={`/login?callbackUrl=${encodeURIComponent(checkoutPath)}`}>Sign In</Link>
           </Button>
         </div>
       </div>
@@ -860,7 +459,7 @@ export function CheckoutModule({ profile, addresses, openPickupDates }: Checkout
   const isAddressFormVisible = selectedAddressId === null || addresses.length === 0;
 
   return (
-    <div className="min-h-screen bg-cornsilk-50 dark:bg-neutral-950 pb-20">
+    <div className="min-h-screen bg-cornsilk-50 pb-36 dark:bg-neutral-950 lg:pb-20">
       {isProcessing && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-cornsilk-50/85 backdrop-blur-sm dark:bg-neutral-950/85">
           <div className="flex flex-col items-center gap-4 rounded-2xl border border-cornsilk-200 bg-white px-8 py-6 text-center shadow-lg dark:border-neutral-800 dark:bg-neutral-900">
@@ -887,6 +486,7 @@ export function CheckoutModule({ profile, addresses, openPickupDates }: Checkout
           Back to Cart
         </Link>
         <form
+          id="checkout-form"
           onSubmit={handlePlaceOrder}
           className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12"
         >
@@ -1040,7 +640,7 @@ export function CheckoutModule({ profile, addresses, openPickupDates }: Checkout
                       >
                         <CalendarIcon className="mr-2 h-4 w-4" />
                         {form.deliveryDate ? (
-                          format(new Date(form.deliveryDate), "PPP")
+                          format(new Date(`${form.deliveryDate}T12:00:00`), "PPP")
                         ) : (
                           <span>Pick a date</span>
                         )}
@@ -1049,7 +649,9 @@ export function CheckoutModule({ profile, addresses, openPickupDates }: Checkout
                     <PopoverContent className="w-auto p-0" align="start">
                       <Calendar
                         mode="single"
-                        selected={form.deliveryDate ? new Date(form.deliveryDate) : undefined}
+                        selected={
+                          form.deliveryDate ? new Date(`${form.deliveryDate}T12:00:00`) : undefined
+                        }
                         onSelect={(date) => {
                           const deliveryDate = date ? format(date, "yyyy-MM-dd") : "";
                           set("deliveryDate")(deliveryDate);
@@ -1061,9 +663,7 @@ export function CheckoutModule({ profile, addresses, openPickupDates }: Checkout
                         disabled={(date) => {
                           const dateKey = format(date, "yyyy-MM-dd");
                           return (
-                            date < new Date(new Date().setHours(0, 0, 0, 0)) ||
-                            !isDateKeyInPickupWindow(dateKey) ||
-                            !openPickupDateSet.has(dateKey)
+                            !isDateKeyInPickupWindow(dateKey) || !openPickupDateSet.has(dateKey)
                           );
                         }}
                       />
@@ -1084,6 +684,7 @@ export function CheckoutModule({ profile, addresses, openPickupDates }: Checkout
                     }}
                   >
                     <SelectTrigger
+                      data-testid="checkout-time"
                       className={cn(
                         "h-10 w-full border-cornsilk-400 bg-cornsilk-100 dark:bg-neutral-800 dark:border-neutral-700 text-b4 font-inter text-neutral-900 dark:text-neutral-300",
                         !form.deliveryTime && "text-muted-foreground"
@@ -1116,7 +717,7 @@ export function CheckoutModule({ profile, addresses, openPickupDates }: Checkout
               </div>
 
               {/* Same-day order warning */}
-              {form.deliveryDate === format(new Date(), "yyyy-MM-dd") && (
+              {form.deliveryDate === getJakartaDateKey() && (
                 <div className="flex items-start gap-3 p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-sm">
                   <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-500" />
                   <div>
@@ -1294,7 +895,7 @@ export function CheckoutModule({ profile, addresses, openPickupDates }: Checkout
               type="submit"
               disabled={isProcessing || cartLoading || items.length === 0}
               variant="primary"
-              className="w-full py-5 text-b4 font-inter font-semibold rounded-2xl shadow-md transition-all active:scale-[0.98]"
+              className="hidden w-full rounded-2xl py-5 font-inter text-b4 font-semibold shadow-md transition-all active:scale-[0.98] lg:flex"
             >
               {isProcessing || cartLoading ? (
                 <>
@@ -1307,6 +908,30 @@ export function CheckoutModule({ profile, addresses, openPickupDates }: Checkout
             </Button>
           </div>
         </form>
+      </div>
+
+      <div className="fixed inset-x-0 bottom-0 z-40 border-t border-cornsilk-300 bg-white/95 px-4 py-3 shadow-[0_-8px_30px_rgba(0,0,0,0.08)] backdrop-blur dark:border-neutral-800 dark:bg-neutral-950/95 lg:hidden">
+        <div className="mx-auto flex max-w-6xl items-center gap-4">
+          <div className="min-w-0 flex-1">
+            <p className="text-b6 text-neutral-500 dark:text-neutral-400">Total</p>
+            <p className="truncate font-jetbrains text-b4 font-semibold text-neutral-900 dark:text-cornsilk-100">
+              {formatPrice(checkoutTotal)}
+            </p>
+          </div>
+          <Button
+            type="submit"
+            form="checkout-form"
+            disabled={isProcessing || cartLoading || items.length === 0}
+            variant="primary"
+            className="min-w-40 rounded-xl"
+          >
+            {isProcessing || cartLoading ? (
+              <Loader2 className="h-5 w-5 animate-spin" />
+            ) : (
+              dictionary.checkout.placeOrder
+            )}
+          </Button>
+        </div>
       </div>
 
       <Dialog
