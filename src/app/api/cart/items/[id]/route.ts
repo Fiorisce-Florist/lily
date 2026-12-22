@@ -1,54 +1,27 @@
-import { headers } from "next/headers";
 import { NextResponse } from "next/server";
-import { auth } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
-
-/** PATCH /api/cart/items/[id] — update quantity of a cart item */
-export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
-  const session = await auth.api.getSession({ headers: await headers() });
-  if (!session?.user?.id) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+import { requireUser } from "@/server/auth";
+import { changeCartLine } from "@/server/cart/service";
+import { readBody, httpError } from "@/server/http";
+import { z } from "zod";
+type Context = { params: Promise<{ id: string }> };
+export async function PATCH(req: Request, c: Context) {
+  try {
+    const s = await requireUser();
+    const { quantity } = z
+      .object({ quantity: z.number().int().min(1).max(10) })
+      .parse(await readBody(req));
+    await changeCartLine(s.user.id, (await c.params).id, quantity);
+    return NextResponse.json({ success: true });
+  } catch (e) {
+    return httpError(e);
   }
-
-  const { id } = await params;
-  const body = await request.json();
-  const { quantity } = body as { quantity: number };
-
-  if (typeof quantity !== "number" || quantity < 1 || quantity > 10) {
-    return NextResponse.json({ error: "Invalid quantity" }, { status: 400 });
-  }
-
-  const item = await prisma.cartItem.findFirst({
-    where: { id, cart: { userId: session.user.id } },
-  });
-
-  if (!item) {
-    return NextResponse.json({ error: "Cart item not found" }, { status: 404 });
-  }
-
-  await prisma.cartItem.update({ where: { id }, data: { quantity } });
-
-  return NextResponse.json({ success: true });
 }
-
-/** DELETE /api/cart/items/[id] — remove a cart item */
-export async function DELETE(_request: Request, { params }: { params: Promise<{ id: string }> }) {
-  const session = await auth.api.getSession({ headers: await headers() });
-  if (!session?.user?.id) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+export async function DELETE(req: Request, c: Context) {
+  try {
+    const s = await requireUser();
+    await changeCartLine(s.user.id, (await c.params).id);
+    return NextResponse.json({ success: true });
+  } catch (e) {
+    return httpError(e);
   }
-
-  const { id } = await params;
-
-  const item = await prisma.cartItem.findFirst({
-    where: { id, cart: { userId: session.user.id } },
-  });
-
-  if (!item) {
-    return NextResponse.json({ error: "Cart item not found" }, { status: 404 });
-  }
-
-  await prisma.cartItem.delete({ where: { id } });
-
-  return NextResponse.json({ success: true });
 }

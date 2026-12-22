@@ -68,6 +68,7 @@ function ImageGallery({ bouquet, selectedImage }: { bouquet: Bouquet; selectedIm
             src={displayImage}
             alt={bouquet.name}
             fill
+            sizes="(max-width: 1024px) 100vw, 55vw"
             onLoad={() => setImgLoaded(true)}
             className={`object-contain transition-all duration-700 ${
               zoomed ? "scale-110" : "scale-100"
@@ -113,7 +114,7 @@ function ProductInfo({
 
   const [quantity, setQuantity] = useState(1);
   const wishlisted = false;
-  const { addItem } = useCart();
+  const { addItem, isLoading: cartLoading } = useCart();
   const [addedToCart, setAddedToCart] = useState(false);
   const [isAddingToCart, setIsAddingToCart] = useState(false);
 
@@ -407,7 +408,7 @@ function ProductInfo({
           id="add-to-cart-detail"
           variant={bouquet.inStock ? "primary" : "outline"}
           size="lg"
-          disabled={!bouquet.inStock || isAddingToCart}
+          disabled={!bouquet.inStock || isAddingToCart || cartLoading}
           onClick={handleAddToCart}
           className={`flex-1 transition-all duration-300 ${addedToCart ? "bg-olive-500 hover:bg-olive-600" : ""}`}
         >

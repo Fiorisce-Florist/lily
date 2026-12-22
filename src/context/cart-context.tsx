@@ -1,291 +1,237 @@
 "use client";
-
 import * as React from "react";
 import { useSession } from "@/lib/auth-client";
 import { toast } from "sonner";
 import { getProductForCart, syncLocalCart } from "@/app/actions/cart";
 import type { CartItemData } from "@/app/actions/cart";
 
-// ─── Types ────────────────────────────────────────────────────────────────────
-
 export interface CartContextValue {
   items: CartItemData[];
   itemCount: number;
   subtotal: number;
   isLoading: boolean;
+  error: string | null;
   addItem: (productId: string, quantity?: number, variantId?: string) => Promise<boolean>;
-  updateItem: (itemId: string, quantity: number) => Promise<void>;
-  removeItem: (itemId: string) => Promise<void>;
+  updateItem: (id: string, quantity: number) => Promise<void>;
+  removeItem: (id: string) => Promise<void>;
   clearCart: () => Promise<void>;
   refetch: () => Promise<void>;
 }
-
-// ─── Context ──────────────────────────────────────────────────────────────────
-
 const CartContext = React.createContext<CartContextValue | null>(null);
-
-export function useCart(): CartContextValue {
+export function useCart() {
   const ctx = React.useContext(CartContext);
-  if (!ctx) throw new Error("useCart must be used within a CartProvider");
+  if (!ctx) throw new Error("CartProvider required");
   return ctx;
 }
-
-// ─── Provider ─────────────────────────────────────────────────────────────────
-
 export function CartProvider({ children }: { children: React.ReactNode }) {
   const { data: session, isPending } = useSession();
-  const status = isPending ? "loading" : session ? "authenticated" : "unauthenticated";
-  const [items, setItems] = React.useState<CartItemData[]>([]);
-  const [isLoading, setIsLoading] = React.useState(false);
-
-  // ── Derived values ──────────────────────────────────────────────────────────
-  const itemCount = items.reduce((acc, item) => acc + item.quantity, 0);
-  const subtotal = items.reduce((acc, item) => acc + item.price * item.quantity, 0);
-
-  // ── Fetch cart from server or local storage ────────────────────────────────
-  const fetchCart = React.useCallback(async () => {
-    if (status === "loading") return;
-
-    if (status === "unauthenticated") {
-      try {
-        const local = localStorage.getItem("guest_cart");
-        if (local) {
-          setItems(JSON.parse(local));
-        } else {
-          setItems([]);
-        }
-      } catch {
-        setItems([]);
-      }
-      return;
-    }
-
-    // Authenticated flow
-    setIsLoading(true);
+  const userId = session?.user.id;
+  const [items, setItems] = React.useState<CartItemData[]>([]),
+    [isLoading, setLoading] = React.useState(true),
+    [error, setError] = React.useState<string | null>(null);
+  const current = React.useRef<CartItemData[]>([]),
+    queue = React.useRef<Promise<unknown>>(Promise.resolve()),
+    generation = React.useRef(0);
+  const commit = React.useCallback((next: CartItemData[]) => {
+    current.current = next;
+    setItems(next);
+  }, []);
+  const serialize = React.useCallback(<T,>(work: () => Promise<T>): Promise<T> => {
+    const next = queue.current.then(work, work);
+    queue.current = next.catch(() => undefined);
+    return next;
+  }, []);
+  const guestItems = () => {
+    const value = JSON.parse(localStorage.getItem("guest_cart") ?? "[]") as unknown;
+    if (!Array.isArray(value)) throw new Error("Guest cart is invalid.");
+    return value as CartItemData[];
+  };
+  const storeGuest = (next: CartItemData[]) => {
+    localStorage.setItem("guest_cart", JSON.stringify(next));
+    localStorage.removeItem("guest_cart_merge_id");
+    commit(next);
+  };
+  const refresh = React.useCallback(async () => {
+    if (isPending) return;
+    const expected = generation.current;
+    setLoading(true);
     try {
-      // Sync local cart first if exists
-      const localCartStr = localStorage.getItem("guest_cart");
-      if (localCartStr) {
-        const localCart = JSON.parse(localCartStr) as CartItemData[];
-        if (localCart.length > 0) {
-          await syncLocalCart(
-            localCart.map((i) => ({
-              productId: i.productId,
-              quantity: i.quantity,
-              variantId: i.variantId,
-            }))
-          );
-        }
-        localStorage.removeItem("guest_cart");
+      if (!userId) {
+        commit(guestItems());
+        setError(null);
+        return;
       }
-
-      const res = await fetch("/api/cart", { cache: "no-store" });
-      if (!res.ok) throw new Error("Failed to fetch cart");
-      const data = await res.json();
-      setItems(data.cart?.items ?? []);
-    } catch {
-      // Silently fail — cart may simply not exist yet
-      setItems([]);
-    } finally {
-      setIsLoading(false);
-    }
-  }, [status]);
-
-  React.useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    fetchCart();
-  }, [fetchCart]); // Removed 'session' to prevent infinite fetching
-
-  // ── Actions ─────────────────────────────────────────────────────────────────
-
-  const addItem = React.useCallback(
-    async (productId: string, quantity: number = 1, variantId?: string) => {
-      if (status === "unauthenticated") {
-        // Guest cart flow
-        let newItems = [...items];
-        const idx = newItems.findIndex(
-          (i) => i.productId === productId && i.variantId === variantId
+      const guest = guestItems();
+      if (guest.length) {
+        let mergeId = localStorage.getItem("guest_cart_merge_id");
+        if (!mergeId) {
+          mergeId = crypto.randomUUID();
+          localStorage.setItem("guest_cart_merge_id", mergeId);
+        }
+        const result = await syncLocalCart(
+          guest.map((i) => ({
+            productId: i.productId,
+            quantity: i.quantity,
+            variantId: i.variantId,
+          })),
+          mergeId
         );
-        if (idx !== -1) {
-          newItems[idx] = {
-            ...newItems[idx],
-            quantity: Math.min(10, newItems[idx].quantity + quantity),
-          };
-          setItems(newItems);
-          localStorage.setItem("guest_cart", JSON.stringify(newItems));
-          toast.success("Added to cart!");
-          return true;
-        }
-
-        // Need to fetch product details to construct CartItemData
-        try {
-          const { product, error } = await getProductForCart(productId);
-          if (error || !product) throw new Error(error ?? "Product not found");
-
-          const variantPrice = variantId
-            ? (product.variants.find((v) => v.id === variantId)?.additionalPrice ?? 0)
-            : 0;
-
-          const newItem: CartItemData = {
-            id: crypto.randomUUID(),
-            productId,
-            variantId,
-            quantity: Math.min(10, quantity),
-            price: product.price + variantPrice,
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            product: product as any, // Cast to match exactly
-            size: variantId
-              ? product.variants.find((v) => v.id === variantId)?.variantName
-              : "Standard",
-            stems: variantId
-              ? product.variants.find((v) => v.id === variantId)?.stemsQuantity || null
-              : null,
-          };
-          newItems = [...newItems, newItem];
-          setItems(newItems);
-          localStorage.setItem("guest_cart", JSON.stringify(newItems));
-          toast.success("Added to cart!");
-        } catch (err: unknown) {
-          const message = err instanceof Error ? err.message : "Could not add to cart.";
-          toast.error(message);
-          return false;
-        }
-        return true;
+        if (result.error) throw new Error(result.error);
+        localStorage.removeItem("guest_cart");
+        localStorage.removeItem("guest_cart_merge_id");
       }
-
-      // Authenticated flow
-      // Optimistic update: bump quantity if already in cart
-      setItems((prev) => {
-        const idx = prev.findIndex((i) => i.productId === productId && i.variantId === variantId);
-        if (idx !== -1) {
-          return prev.map((i, index) =>
-            index === idx ? { ...i, quantity: Math.min(10, i.quantity + quantity) } : i
-          );
-        }
-        return prev; // Can't fully optimise without product data; server re-fetch will handle it
-      });
-
-      try {
-        const res = await fetch("/api/cart", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ productId, quantity, variantId }),
-        });
-        if (!res.ok) {
-          const err = await res.json();
-          throw new Error(err.error ?? "Failed to add item");
-        }
-        toast.success("Added to cart!");
-        await fetchCart(); // Re-fetch to get accurate server state
-        return true;
-      } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : "Could not add to cart.";
-        toast.error(message);
-        await fetchCart(); // Revert optimistic update
+      const response = await fetch("/api/cart", { cache: "no-store" });
+      if (!response.ok) throw new Error("Could not load cart. Please retry.");
+      const data = await response.json();
+      if (generation.current === expected) {
+        commit(data.cart?.items ?? []);
+        setError(null);
+      }
+    } catch (e) {
+      if (generation.current === expected)
+        setError(e instanceof Error ? e.message : "Could not load cart.");
+    } finally {
+      if (generation.current === expected) setLoading(false);
+    }
+  }, [userId, isPending, commit]);
+  const refetch = React.useCallback(() => serialize(refresh), [serialize, refresh]);
+  React.useEffect(() => {
+    const epoch = ++generation.current;
+    void serialize(async () => {
+      if (generation.current === epoch) {
+        commit([]);
+        await refresh();
+      }
+    });
+    return () => {
+      generation.current = epoch + 1;
+    };
+  }, [serialize, refresh, commit]);
+  const request = async (url: string, method: string, body?: unknown) => {
+    const response = await fetch(url, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    if (!response.ok) {
+      const result = await response.json();
+      throw new Error(result.error ?? "Cart update failed.");
+    }
+  };
+  const addItem = (productId: string, quantity = 1, variantId?: string) =>
+    serialize(async () => {
+      if (isPending) return false;
+      if (!Number.isInteger(quantity) || quantity < 1 || quantity > 10) {
+        toast.error("Quantity must be 1–10.");
         return false;
       }
-    },
-    [status, fetchCart, items]
-  );
-
-  const updateItem = React.useCallback(
-    async (itemId: string, quantity: number) => {
-      if (status === "unauthenticated") {
-        const newItems = items.map((i) => (i.id === itemId ? { ...i, quantity } : i));
-        setItems(newItems);
-        localStorage.setItem("guest_cart", JSON.stringify(newItems));
-        return;
-      }
-
-      // Optimistic update
-      setItems((prev) => prev.map((i) => (i.id === itemId ? { ...i, quantity } : i)));
-
       try {
-        const res = await fetch(`/api/cart/items/${itemId}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ quantity }),
-        });
-        if (!res.ok) {
-          const err = await res.json();
-          throw new Error(err.error ?? "Failed to update item");
+        if (userId) {
+          await request("/api/cart", "POST", { productId, quantity, variantId });
+          await refresh();
+        } else {
+          const next = [...current.current];
+          const index = next.findIndex(
+            (i) => i.productId === productId && (i.variantId ?? null) === (variantId ?? null)
+          );
+          if (index >= 0)
+            next[index] = {
+              ...next[index],
+              quantity: Math.min(10, next[index].quantity + quantity),
+            };
+          else {
+            if (next.length >= 100) throw new Error("Cart can contain up to 100 items.");
+            const result = await getProductForCart(productId);
+            if (!result.product) throw new Error(result.error);
+            const product = result.product,
+              variant = variantId
+                ? product.variants.find((v) => v.id === variantId && v.isAvailable)
+                : null;
+            if (variantId && !variant) throw new Error("Variant unavailable.");
+            next.push({
+              id: crypto.randomUUID(),
+              productId,
+              variantId: variantId ?? null,
+              quantity,
+              price: product.price + (variant?.additionalPrice ?? 0),
+              product,
+              size: variant?.variantName ?? "Standard",
+              stems: variant?.stemsQuantity ?? null,
+            });
+          }
+          storeGuest(next);
         }
-      } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : "Could not update quantity.";
+        setError(null);
+        toast.success("Added to cart!");
+        return true;
+      } catch (e) {
+        const message = e instanceof Error ? e.message : "Could not update cart.";
+        setError(message);
         toast.error(message);
-        await fetchCart(); // Revert
+        return false;
       }
-    },
-    [fetchCart, status, items]
-  );
-
-  const removeItem = React.useCallback(
-    async (itemId: string) => {
-      if (status === "unauthenticated") {
-        const newItems = items.filter((i) => i.id !== itemId);
-        setItems(newItems);
-        localStorage.setItem("guest_cart", JSON.stringify(newItems));
-        toast.success("Item removed from cart.");
-        return;
-      }
-
-      // Optimistic update
-      setItems((prev) => prev.filter((i) => i.id !== itemId));
-
+    });
+  const mutate = (operation: () => Promise<void>) =>
+    serialize(async () => {
       try {
-        const res = await fetch(`/api/cart/items/${itemId}`, { method: "DELETE" });
-        if (!res.ok) {
-          const err = await res.json();
-          throw new Error(err.error ?? "Failed to remove item");
-        }
-        toast.success("Item removed from cart.");
-      } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : "Could not remove item.";
+        if (isPending) return;
+        await operation();
+        setError(null);
+      } catch (e) {
+        const message = e instanceof Error ? e.message : "Could not update cart.";
+        setError(message);
         toast.error(message);
-        await fetchCart(); // Revert
       }
-    },
-    [fetchCart, status, items]
-  );
-
-  const clearCart = React.useCallback(async () => {
-    if (status === "unauthenticated") {
-      setItems([]);
-      localStorage.removeItem("guest_cart");
-      return;
-    }
-
-    const previous = items;
-    setItems([]);
-
-    try {
-      const res = await fetch("/api/cart/clear", { method: "DELETE" });
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error ?? "Failed to clear cart");
-      }
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : "Could not clear cart.";
-      toast.error(message);
-      setItems(previous); // Revert
-    }
-  }, [items, status]);
-
+    });
+  const updateItem = (id: string, quantity: number) =>
+    mutate(async () => {
+      if (!Number.isInteger(quantity) || quantity < 1 || quantity > 10)
+        throw new Error("Quantity must be 1–10.");
+      if (userId) {
+        await request(`/api/cart/items/${id}`, "PATCH", { quantity });
+        await refresh();
+      } else storeGuest(current.current.map((i) => (i.id === id ? { ...i, quantity } : i)));
+    });
+  const removeItem = (id: string) =>
+    mutate(async () => {
+      if (userId) {
+        await request(`/api/cart/items/${id}`, "DELETE");
+        await refresh();
+      } else storeGuest(current.current.filter((i) => i.id !== id));
+    });
+  const clearCart = () =>
+    mutate(async () => {
+      if (userId) {
+        await request("/api/cart/clear", "DELETE");
+        await refresh();
+      } else storeGuest([]);
+    });
+  const value: CartContextValue = {
+    items,
+    isLoading,
+    error,
+    itemCount: items.reduce((n, i) => n + i.quantity, 0),
+    subtotal: items.reduce((n, i) => n + i.price * i.quantity, 0),
+    addItem,
+    updateItem,
+    removeItem,
+    clearCart,
+    refetch,
+  };
   return (
-    <CartContext.Provider
-      value={{
-        items,
-        itemCount,
-        subtotal,
-        isLoading,
-        addItem,
-        updateItem,
-        removeItem,
-        clearCart,
-        refetch: fetchCart,
-      }}
-    >
+    <CartContext.Provider value={value}>
       {children}
+      {error && (
+        <div
+          role="alert"
+          className="fixed bottom-4 left-4 z-50 max-w-sm rounded-xl border bg-white p-4 text-neutral-900 shadow-lg"
+        >
+          <p>{error}</p>
+          <button className="underline" onClick={() => void refetch()}>
+            Retry cart
+          </button>
+        </div>
+      )}
     </CartContext.Provider>
   );
 }
