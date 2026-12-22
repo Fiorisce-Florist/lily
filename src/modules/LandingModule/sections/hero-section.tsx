@@ -38,6 +38,7 @@ export function HeroSection() {
             src={src}
             alt={`${dictionary.landing.hero.imageAlt} ${index + 1}`}
             fill
+            sizes="100vw"
             className={`object-cover transition-opacity duration-1000 ease-in-out ${
               index === currentImageIndex ? "opacity-60" : "opacity-0"
             }`}
