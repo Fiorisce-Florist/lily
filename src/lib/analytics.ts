@@ -2,10 +2,49 @@
 
 import mixpanel from "mixpanel-browser";
 
-type AnalyticsProperties = Record<string, unknown>;
+export type AnalyticsEvent =
+  | "ai_concierge_message_sent"
+  | "ai_concierge_opened"
+  | "ai_concierge_recommendation_add_to_cart_clicked"
+  | "ai_concierge_recommendation_opened"
+  | "ai_concierge_response_received"
+  | "analytics_initialized"
+  | "cart_cleared"
+  | "cart_item_added"
+  | "cart_item_quantity_updated"
+  | "cart_item_removed"
+  | "checkout_delivery_date_selected"
+  | "checkout_delivery_method_selected"
+  | "checkout_delivery_time_selected"
+  | "checkout_login_required"
+  | "checkout_paper_bag_toggled"
+  | "checkout_started"
+  | "checkout_submitted"
+  | "checkout_validation_failed"
+  | "login_completed"
+  | "login_started"
+  | "logout_completed"
+  | "order_create_failed"
+  | "order_created"
+  | "page_viewed"
+  | "payment_redirect_started"
+  | "product_quantity_changed"
+  | "product_variant_selected"
+  | "product_viewed"
+  | "sign_up_completed"
+  | "sign_up_started"
+  | "whatsapp_contact_clicked";
+type AnalyticsProperties = {
+  cart_subtotal?: number;
+  item_count?: number;
+  quantity?: number;
+  price?: number;
+  cart_add_value?: number;
+  item_value?: number;
+  [key: string]: unknown;
+};
 
-const MIXPANEL_TOKEN =
-  process.env.NEXT_PUBLIC_MIXPANEL_TOKEN || "edafba7c24db460ea89740489095eaea";
+const MIXPANEL_TOKEN = process.env.NEXT_PUBLIC_MIXPANEL_TOKEN || "edafba7c24db460ea89740489095eaea";
 
 let isInitialized = false;
 
@@ -15,7 +54,13 @@ function getMixpanelApiHost() {
 
 function cleanProperties(properties: AnalyticsProperties = {}) {
   return Object.fromEntries(
-    Object.entries(properties).filter(([, value]) => value !== undefined && value !== null)
+    Object.entries(properties).filter(
+      ([, value]) =>
+        value !== undefined &&
+        value !== null &&
+        value !== "" &&
+        (!Array.isArray(value) || value.length > 0)
+    )
   );
 }
 
@@ -49,7 +94,7 @@ export function initAnalytics() {
   isInitialized = true;
 }
 
-export function trackEvent(eventName: string, properties?: AnalyticsProperties) {
+export function trackEvent(eventName: AnalyticsEvent, properties?: AnalyticsProperties) {
   if (typeof window === "undefined") return;
   initAnalytics();
   if (!isInitialized) return;
