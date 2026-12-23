@@ -127,12 +127,15 @@ function LanguageSelector({ compact = false }: { compact?: boolean }) {
 
 // ─── Navbar ───────────────────────────────────────────────────────────────────
 
+const subscribeToHydration = () => () => {};
+
 export function Navbar() {
   const pathname = usePathname();
   const { data, isPending } = useSession();
   const session = data;
-  const isLoggedIn = !isPending && !!session;
-  const isAdmin = session?.user?.role === "ADMIN";
+  const isMounted = React.useSyncExternalStore(subscribeToHydration, () => true, () => false);
+  const isLoggedIn = isMounted && !isPending && !!session;
+  const isAdmin = isLoggedIn && session?.user?.role === "ADMIN";
   const { items } = useCart();
   const itemCount = items.reduce((acc, item) => acc + item.quantity, 0);
   const { dictionary } = useLanguage();
