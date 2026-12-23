@@ -42,7 +42,11 @@ export function OrderDetailView({
 }) {
   const router = useRouter();
   const [isUpdating, setIsUpdating] = React.useState(false);
-  const isMounted = React.useSyncExternalStore(subscribeToHydration, () => true, () => false);
+  const isMounted = React.useSyncExternalStore(
+    subscribeToHydration,
+    () => true,
+    () => false
+  );
 
   const handleStatusChange = async (value: string) => {
     setIsUpdating(true);
@@ -166,7 +170,9 @@ export function OrderDetailView({
                         <span className="text-neutral-500">HTTP {log.httpStatus}</span>
                       )}
                       <span className="text-neutral-400">
-                        {new Date(log.createdAt).toLocaleString()}
+                        {new Date(log.createdAt).toLocaleString("en-GB", {
+                          timeZone: "Asia/Jakarta",
+                        })}
                       </span>
                     </div>
                     <p className="mt-2 text-sm text-neutral-700 dark:text-neutral-300">
@@ -202,7 +208,9 @@ export function OrderDetailView({
                     className="rounded-xl border border-neutral-200 p-4 dark:border-neutral-800"
                   >
                     <summary className="cursor-pointer text-sm font-medium text-neutral-700 dark:text-neutral-200">
-                      {new Date(log.createdAt).toLocaleString()}
+                      {new Date(log.createdAt).toLocaleString("en-GB", {
+                        timeZone: "Asia/Jakarta",
+                      })}
                     </summary>
                     <JsonBlock value={log.payload} />
                   </details>
@@ -282,7 +290,11 @@ export function OrderDetailView({
               <div>
                 <p className="text-neutral-500 mb-1">Pickup / Delivery Date</p>
                 <p className="font-medium text-neutral-900 dark:text-white">
-                  {order.deliveryDate ? new Date(order.deliveryDate).toLocaleDateString() : "N/A"}
+                  {order.deliveryDate
+                    ? new Date(order.deliveryDate).toLocaleDateString("en-GB", {
+                        timeZone: "Asia/Jakarta",
+                      })
+                    : "N/A"}
                 </p>
               </div>
               {order.deliveryTime && (
