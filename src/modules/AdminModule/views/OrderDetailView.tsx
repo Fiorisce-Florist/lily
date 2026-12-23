@@ -336,7 +336,7 @@ export function OrderDetailView({
                         rel="noreferrer"
                         className="text-blush-500 hover:text-blush-600 text-sm font-medium underline"
                       >
-                        View Transfer Receipt
+                        Download Transfer Receipt
                       </a>
                     </div>
                   )}

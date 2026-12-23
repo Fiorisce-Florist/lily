@@ -139,10 +139,8 @@ test("unknown result survives refresh and blocks duplicate checkout", async ({ p
   expect(await db.order.count({ where: { userId } })).toBe(1);
   expect(
     (
-      await page.request.post("/api/cloudinary/sign", {
-        data: {
-          paramsToSign: { folder: "fiorisce/receipts", timestamp: Math.floor(Date.now() / 1000) },
-        },
+      await page.request.post("/api/admin/media/upload-url", {
+        data: { purpose: "receipts", contentType: "image/png", size: 100 },
       })
     ).status()
   ).toBe(403);
@@ -153,4 +151,81 @@ test("public endpoints reject unsigned payment, maintenance and receipt uploads"
   expect((await request.get("/api/internal/maintenance")).status()).toBe(401);
   expect((await request.post("/api/payments/doku/notification", { data: {} })).status()).toBe(401);
   expect((await request.post("/api/cart", { data: {} })).status()).toBe(401);
+  expect((await request.post("/api/admin/media/upload-url", { data: {} })).status()).toBe(401);
+  expect((await request.post("/api/admin/media/finalize", { data: {} })).status()).toBe(401);
+  expect(
+    (await request.get("/api/admin/receipts/00000000-0000-4000-8000-000000000001")).status()
+  ).toBe(401);
 });
+
+test("guest cart preserves its image when media refresh fails", async ({ page }) => {
+  await page.goto(`/shop/e2e-${normal}`);
+  await page.locator("#add-to-cart-detail").click();
+  await expect
+    .poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("guest_cart") ?? "[]").length))
+    .toBe(1);
+  await page.evaluate(() => {
+    const items = JSON.parse(localStorage.getItem("guest_cart")!);
+    items[0].product.images = [
+      { imageUrl: "https://res.cloudinary.com/test/image/upload/bouquet.png", isPrimary: true },
+    ];
+    localStorage.setItem("guest_cart", JSON.stringify(items));
+  });
+  await page.route("**/cart", (route) =>
+    route.request().headers()["next-action"] ? route.abort() : route.continue()
+  );
+  await page.goto("/cart");
+  await expect(page.locator('img[alt="E2E bouquet"]')).toHaveAttribute(
+    "src",
+    /res\.cloudinary\.com/
+  );
+  await expect(page.getByText("E2E bouquet", { exact: true })).toBeVisible();
+});
+
+for (const purpose of ["products", "news"] as const) {
+  test(`${purpose} form blocks save and variant changes during upload`, async ({ page }) => {
+    const userId = await signup(page);
+    await db.user.update({ where: { id: userId }, data: { role: "ADMIN" } });
+    await page.goto(`/admin/${purpose}/new`);
+    if (purpose === "products") await page.getByRole("button", { name: "Add Size" }).click();
+    await page.route("**/api/admin/media/upload-url", (route) =>
+      route.fulfill({
+        json: { uploadUrl: "https://upload.example.test/file", uploadId: randomUUID() },
+      })
+    );
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route("https://upload.example.test/file", async (route) => {
+      await pending;
+      await route.fulfill({ status: purpose === "products" ? 200 : 500, body: "" });
+    });
+    await page.route("**/api/admin/media/finalize", (route) =>
+      route.fulfill({ json: { url: "https://images.unsplash.com/upload-test.png" } })
+    );
+    try {
+      await page
+        .locator('input[type="file"]')
+        .first()
+        .setInputFiles({
+          name: "image.png",
+          mimeType: "image/png",
+          buffer: Buffer.from("test image"),
+        });
+      await expect(page.locator('button[type="submit"]')).toBeDisabled();
+      if (purpose === "products") {
+        await expect(page.getByRole("button", { name: "Add Size" })).toBeDisabled();
+        await expect(page.getByRole("button", { name: "Remove" })).toBeDisabled();
+      }
+    } finally {
+      release();
+    }
+    await expect(page.locator('button[type="submit"]')).toBeEnabled();
+    if (purpose === "products")
+      await expect(page.locator("#variant-image-0")).toHaveValue(
+        "https://images.unsplash.com/upload-test.png"
+      );
+    else await expect(page.locator("#imageUrl")).toHaveValue("");
+  });
+}

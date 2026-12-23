@@ -1,8 +1,11 @@
 import type { NextConfig } from "next";
 
+const mediaUrl = process.env.R2_PUBLIC_BASE_URL;
+
 const nextConfig: NextConfig = {
   images: {
     remotePatterns: [
+      ...(mediaUrl ? [new URL(`${new URL(mediaUrl).origin}/**`)] : []),
       {
         protocol: "https",
         hostname: "media.istockphoto.com",

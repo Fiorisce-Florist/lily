@@ -69,7 +69,7 @@ Edit `.env`:
 - `NEXT_PUBLIC_APP_URL`, `BETTER_AUTH_URL`, `AUTH_SECRET`
 - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
 - `DOKU_CLIENT_ID`, `DOKU_SECRET_KEY`, `DOKU_IS_PRODUCTION`
-- Cloudinary, Resend, Mixpanel, and optional OpenRouter values as documented in `.env.example`
+- Cloudflare R2, Resend, Mixpanel, and optional OpenRouter values as documented in `.env.example`. See [R2 migration](docs/r2-migration.md) for setup, verification and Cloudinary cutover.
 
 3. Setup database
 

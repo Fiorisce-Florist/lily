@@ -12,7 +12,7 @@ import { toast } from "sonner";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
-import { CldUploadWidget } from "next-cloudinary";
+import { MediaUploadButton } from "../components/media-upload-button";
 
 type InitialData = {
   id?: string;
@@ -27,6 +27,7 @@ type InitialData = {
 
 export function NewsFormView({ initialData }: { initialData?: InitialData }) {
   const router = useRouter();
+  const [isUploading, setIsUploading] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const isEditing = !!initialData?.id;
 
@@ -59,6 +60,7 @@ export function NewsFormView({ initialData }: { initialData?: InitialData }) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isUploading || isSubmitting) return;
     setIsSubmitting(true);
 
     try {
@@ -95,138 +97,123 @@ export function NewsFormView({ initialData }: { initialData?: InitialData }) {
         </h1>
       </div>
 
-      <form onSubmit={handleSubmit} className="space-y-8">
-        <div className="bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-800 p-6 space-y-6">
-          <div className="space-y-4">
-            <div>
-              <Label htmlFor="title">Title</Label>
-              <Input
-                id="title"
-                name="title"
-                type="text"
-                required
-                value={formData.title}
-                onChange={handleChange}
-                placeholder="News title"
-              />
-            </div>
-
-            <div>
-              <Label htmlFor="slug">Slug</Label>
-              <Input
-                id="slug"
-                name="slug"
-                type="text"
-                required
-                value={formData.slug}
-                onChange={handleChange}
-                placeholder="news-title-slug"
-              />
-            </div>
-
-            <div>
-              <Label htmlFor="excerpt">Excerpt</Label>
-              <Textarea
-                id="excerpt"
-                name="excerpt"
-                rows={2}
-                value={formData.excerpt || ""}
-                onChange={handleChange}
-                placeholder="Short description of the news"
-              />
-            </div>
-
-            <div>
-              <Label htmlFor="content">Content</Label>
-              <Textarea
-                id="content"
-                name="content"
-                required
-                rows={10}
-                value={formData.content}
-                onChange={handleChange}
-                placeholder="Write the full content here... (Markdown/HTML supported if your renderer supports it)"
-              />
-            </div>
-
-            <div>
-              <Label>Cover Image</Label>
-              <div className="flex items-center gap-4 mt-2">
-                <CldUploadWidget
-                  signatureEndpoint="/api/cloudinary/sign"
-                  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                  onSuccess={(result: any) => {
-                    if (result?.info?.secure_url) {
-                      setFormData((prev) => ({ ...prev, imageUrl: result.info.secure_url }));
-                    }
-                  }}
-                  options={{
-                    multiple: false,
-                    resourceType: "image",
-                    folder: "fiorisce/news",
-                  }}
-                >
-                  {({ open }) => {
-                    return (
-                      <Button type="button" variant="outline" onClick={() => open()}>
-                        Upload Image
-                      </Button>
-                    );
-                  }}
-                </CldUploadWidget>
+      <form onSubmit={handleSubmit}>
+        <fieldset disabled={isUploading || isSubmitting} className="min-w-0 space-y-8">
+          <div className="bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-800 p-6 space-y-6">
+            <div className="space-y-4">
+              <div>
+                <Label htmlFor="title">Title</Label>
                 <Input
-                  id="imageUrl"
-                  name="imageUrl"
-                  type="url"
-                  value={formData.imageUrl || ""}
+                  id="title"
+                  name="title"
+                  type="text"
+                  required
+                  value={formData.title}
                   onChange={handleChange}
-                  placeholder="Or paste an image URL..."
-                  className="flex-1"
+                  placeholder="News title"
                 />
               </div>
-              {formData.imageUrl && (
-                <div className="relative mt-3 h-24 w-24 overflow-hidden rounded-xl bg-cornsilk-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 shrink-0">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={formData.imageUrl}
-                    alt="Cover preview"
-                    className="h-full w-full object-cover"
-                    onError={(e) => {
-                      (e.target as HTMLImageElement).style.display = "none";
-                    }}
+
+              <div>
+                <Label htmlFor="slug">Slug</Label>
+                <Input
+                  id="slug"
+                  name="slug"
+                  type="text"
+                  required
+                  value={formData.slug}
+                  onChange={handleChange}
+                  placeholder="news-title-slug"
+                />
+              </div>
+
+              <div>
+                <Label htmlFor="excerpt">Excerpt</Label>
+                <Textarea
+                  id="excerpt"
+                  name="excerpt"
+                  rows={2}
+                  value={formData.excerpt || ""}
+                  onChange={handleChange}
+                  placeholder="Short description of the news"
+                />
+              </div>
+
+              <div>
+                <Label htmlFor="content">Content</Label>
+                <Textarea
+                  id="content"
+                  name="content"
+                  required
+                  rows={10}
+                  value={formData.content}
+                  onChange={handleChange}
+                  placeholder="Write the full content here... (Markdown/HTML supported if your renderer supports it)"
+                />
+              </div>
+
+              <div>
+                <Label>Cover Image</Label>
+                <div className="flex items-center gap-4 mt-2">
+                  <MediaUploadButton
+                    onUploadingChange={setIsUploading}
+                    purpose="news"
+                    onUploaded={(url) => setFormData((prev) => ({ ...prev, imageUrl: url }))}
+                  />
+                  <Input
+                    id="imageUrl"
+                    name="imageUrl"
+                    type="url"
+                    value={formData.imageUrl || ""}
+                    onChange={handleChange}
+                    placeholder="Or paste an image URL..."
+                    className="flex-1"
                   />
                 </div>
-              )}
-              <p className="text-b6 font-inter text-neutral-400 mt-1">
-                Upload an image or paste a URL for the news cover photo.
-              </p>
-            </div>
+                {formData.imageUrl && (
+                  <div className="relative mt-3 h-24 w-24 overflow-hidden rounded-xl bg-cornsilk-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 shrink-0">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={formData.imageUrl}
+                      alt="Cover preview"
+                      className="h-full w-full object-cover"
+                      onError={(e) => {
+                        (e.target as HTMLImageElement).style.display = "none";
+                      }}
+                    />
+                  </div>
+                )}
+                <p className="text-b6 font-inter text-neutral-400 mt-1">
+                  Upload an image or paste a URL for the news cover photo.
+                </p>
+              </div>
 
-            <div className="flex items-center gap-2 pt-2">
-              <Checkbox
-                id="isPublished"
-                name="isPublished"
-                checked={formData.isPublished}
-                onCheckedChange={handlePublishedChange}
-              />
-              <Label htmlFor="isPublished">Publish immediately</Label>
+              <div className="flex items-center gap-2 pt-2">
+                <Checkbox
+                  id="isPublished"
+                  name="isPublished"
+                  checked={formData.isPublished}
+                  onCheckedChange={handlePublishedChange}
+                />
+                <Label htmlFor="isPublished">Publish immediately</Label>
+              </div>
             </div>
           </div>
-        </div>
 
-        <div className="flex justify-end gap-4">
-          <Button type="button" variant="outline" asChild>
-            <Link href="/admin/news">Cancel</Link>
-          </Button>
-          <Button type="submit" variant="primary" disabled={isSubmitting}>
-            {isSubmitting ? (
-              <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-            ) : (
-              <Save className="h-4 w-4 mr-2" />
-            )}
-            {isEditing ? "Save Changes" : "Create News"}
-          </Button>
-        </div>
+          <div className="flex justify-end gap-4">
+            <Button type="button" variant="outline" onClick={() => router.push("/admin/news")}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary">
+              {isSubmitting ? (
+                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+              ) : (
+                <Save className="h-4 w-4 mr-2" />
+              )}
+              {isEditing ? "Save Changes" : "Create News"}
+            </Button>
+          </div>
+        </fieldset>
       </form>
     </div>
   );

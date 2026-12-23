@@ -57,7 +57,27 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     setLoading(true);
     try {
       if (!userId) {
-        commit(guestItems());
+        const guest = guestItems();
+        const refreshed = await Promise.all(
+          guest.map(async (item) => {
+            const legacy = item.product.images.some((image) =>
+              image.imageUrl.startsWith("https://res.cloudinary.com/")
+            );
+            if (!legacy) return item;
+            try {
+              const result = await getProductForCart(item.productId);
+              if (result.product)
+                return { ...item, product: { ...item.product, images: result.product.images } };
+            } catch {
+              /* Retry on the next refresh. */
+            }
+            return item;
+          })
+        );
+        if (generation.current !== expected) return;
+        if (guest.some((item, index) => item !== refreshed[index]))
+          localStorage.setItem("guest_cart", JSON.stringify(refreshed));
+        commit(refreshed);
         setError(null);
         return;
       }
