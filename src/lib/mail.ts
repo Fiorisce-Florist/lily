@@ -1,3 +1,4 @@
+import "server-only";
 import { Resend } from "resend";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -55,7 +56,8 @@ function formatDeliveryMethod(method: string): string {
 
 // ─── Email Template ───────────────────────────────────────────────────────────
 
-function buildAdminOrderEmailHtml(data: OrderMailData): string {
+function buildAdminOrderEmailHtml(input: OrderMailData): string {
+  const data = escapeMailData(input);
   const itemRows = data.items
     .map(
       (item) => `
@@ -230,33 +232,48 @@ function buildAdminOrderEmailHtml(data: OrderMailData): string {
 
 // ─── Send Admin Notification ──────────────────────────────────────────────────
 
-export async function sendOrderNotificationToAdmin(data: OrderMailData) {
+export async function sendOrderNotificationToAdmin(data: OrderMailData, idempotencyKey: string) {
   const adminEmail = process.env.ADMIN_EMAIL;
-
-  if (!process.env.RESEND_API_KEY) {
-    console.warn("[mail] RESEND_API_KEY is not set — skipping order notification email.");
-    return;
-  }
-
-  if (!adminEmail) {
-    console.warn("[mail] ADMIN_EMAIL is not set — skipping order notification email.");
-    return;
-  }
-
-  try {
-    const resend = new Resend(process.env.RESEND_API_KEY);
-    const { error } = await resend.emails.send({
+  if (!process.env.RESEND_API_KEY || !adminEmail)
+    throw new Error("Email provider is not configured.");
+  const resend = new Resend(process.env.RESEND_API_KEY);
+  const options = { idempotencyKey, signal: AbortSignal.timeout(15000) };
+  const { error } = await resend.emails.send(
+    {
       from: process.env.RESEND_FROM_EMAIL ?? "Fiorisce <onboarding@resend.dev>",
       to: adminEmail,
-      subject: `🌸 New Order ${data.orderNumber} — ${formatIDR(data.totalAmount)}`,
+      subject: `New Order ${data.orderNumber} — ${formatIDR(data.totalAmount)}`,
       html: buildAdminOrderEmailHtml(data),
-    });
+    },
+    options
+  );
+  if (error) throw new Error("Notification provider rejected request.");
+}
 
-    if (error) {
-      console.error("[mail] Failed to send order notification:", error);
-    }
-  } catch (err) {
-    // Non-blocking — don't fail the order if email fails
-    console.error("[mail] Error sending order notification:", err);
-  }
+function escapeHtml(value: string) {
+  return value.replace(
+    /[&<>"']/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!
+  );
+}
+function escapeMailData(input: OrderMailData): OrderMailData {
+  return {
+    ...input,
+    customerName: escapeHtml(input.customerName),
+    customerEmail: escapeHtml(input.customerEmail),
+    customerPhone: escapeHtml(input.customerPhone),
+    messageCard: input.messageCard ? escapeHtml(input.messageCard) : input.messageCard,
+    items: input.items.map((i) => ({
+      ...i,
+      productName: escapeHtml(i.productName),
+      variantName: i.variantName ? escapeHtml(i.variantName) : i.variantName,
+    })),
+    address: input.address
+      ? {
+          address: escapeHtml(input.address.address),
+          city: escapeHtml(input.address.city),
+          postalCode: escapeHtml(input.address.postalCode),
+        }
+      : null,
+  };
 }

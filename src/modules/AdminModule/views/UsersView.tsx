@@ -3,7 +3,7 @@ import type { adminGetAllUsers } from "@/app/actions/admin";
 
 type UsersList = Awaited<ReturnType<typeof adminGetAllUsers>>;
 
-export function UsersView({ users }: { users: UsersList }) {
+export function UsersView({ users, totalCount }: { users: UsersList; totalCount: number }) {
   return (
     <div className="space-y-6">
       <div>
@@ -11,7 +11,7 @@ export function UsersView({ users }: { users: UsersList }) {
           Users
         </h1>
         <p className="text-b4 font-inter text-neutral-500 dark:text-neutral-400 mt-1">
-          {users.length} registered user{users.length !== 1 ? "s" : ""}
+          {totalCount} registered user{totalCount !== 1 ? "s" : ""}
         </p>
       </div>
 

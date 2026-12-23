@@ -2,16 +2,19 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { signIn } from "@/lib/auth-client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useLanguage } from "@/config/use-language";
 import { identifyUser, trackEvent } from "@/lib/analytics";
+import { getSafeCallbackUrl } from "@/lib/safe-callback-url";
 
 export function LoginModule() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const callbackUrl = getSafeCallbackUrl(searchParams.get("callbackUrl"));
   const { dictionary } = useLanguage();
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
@@ -45,7 +48,7 @@ export function LoginModule() {
           login_method: "email",
           platform: "web",
         });
-        router.push("/");
+        router.push(callbackUrl);
         router.refresh();
       }
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -61,7 +64,7 @@ export function LoginModule() {
       login_method: "google",
       platform: "web",
     });
-    signIn.social({ provider: "google", callbackURL: "/" });
+    signIn.social({ provider: "google", callbackURL: callbackUrl });
   };
   return (
     <>
@@ -154,7 +157,7 @@ export function LoginModule() {
       <div className="mt-8 text-center text-b5 font-inter text-neutral-600 dark:text-neutral-400">
         {dictionary.auth.login.noAccount}{" "}
         <Link
-          href="/register"
+          href={`/register?callbackUrl=${encodeURIComponent(callbackUrl)}`}
           className="font-semibold text-blush-600 dark:text-blush-400 hover:text-blush-700 dark:hover:text-blush-300 hover:underline underline-offset-4 transition-colors"
         >
           {dictionary.auth.login.createAccount}

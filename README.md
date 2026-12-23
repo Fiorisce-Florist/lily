@@ -6,8 +6,10 @@ Modern e-commerce platform for Fiorisce Florist built with Next.js 16, TypeScrip
 
 - **Framework**: Next.js 16 with App Router
 - **Language**: TypeScript
-- **Database**: MySQL with Prisma ORM
-- **Authentication**: NextAuth.js v5
+- **Database**: PostgreSQL with Prisma ORM
+- **Authentication**: Better Auth with email/password and Google
+- **Payments**: DOKU Checkout
+- **Analytics**: Mixpanel
 - **Styling**: Tailwind CSS
 - **Code Quality**: ESLint, Prettier
 
@@ -15,45 +17,37 @@ Modern e-commerce platform for Fiorisce Florist built with Next.js 16, TypeScrip
 
 ### Project Structure
 
+```text
+src/app/          Routes, Server Action adapters, and API adapters
+src/modules/      Feature UI and client hooks
+src/components/   Shared UI primitives and elements
+src/server/       Server-only services, queries, authorization, and jobs
+src/lib/          Pure business rules, DTO validators, and integration utilities
+prisma/           Schema and committed migrations
+tests/            Browser scenarios and historical schema fixture
 ```
-app/
-├── (auth)/              # Authentication pages (login, register)
-├── (main)/              # Public pages with main layout
-├── admin/               # Admin dashboard
-├── api/                 # API routes
-├── components/          # Reusable components
-│   ├── ui/             # UI primitives
-│   ├── features/       # Feature components
-│   ├── layout/         # Layout components
-│   ├── product/        # Product components
-│   ├── cart/           # Cart components
-│   └── admin/          # Admin components
-├── lib/                # Utilities and configurations
-└── types/              # TypeScript type definitions
 
-prisma/
-└── schema.prisma       # Database schema
-```
+See [Architecture](ARCHITECTURE.md) for dependency boundaries and [Reliability release](docs/reliability-release.md) for scheduler setup, migrations, payment recovery, and verification.
 
 ### Key Modules
 
 1. **Authentication & Authorization** - User login/register, OAuth (Google), RBAC
 2. **Product Catalogue** - Product listing, categories, search, filters, tags
 3. **Shopping Cart & Checkout** - Cart management, checkout flow, address management
-4. **Payment Integration** - Midtrans gateway, multiple payment methods
+4. **Payment Integration** - DOKU Checkout with signed payment notifications
 5. **Order Management** - Order tracking, status updates, history
 6. **Admin Dashboard** - Product/Order/User CRUD, reports, logs
 
 ## Database Schema
 
-MySQL database with entities: Users, Products, Categories, Orders, Payments, Cart, Addresses. See `prisma/schema.prisma`.
+PostgreSQL database with users, products, categories, carts, addresses, orders, payments, news, and operational settings. See `prisma/schema.prisma`.
 
 ## Getting Started
 
 ### Prerequisites
 
 - Node.js 20+
-- MySQL 8.0+
+- PostgreSQL 14+
 
 ### Installation
 
@@ -71,9 +65,11 @@ cp .env.example .env
 
 Edit `.env`:
 
-- `DATABASE_URL`: MySQL connection
-- `NEXTAUTH_URL`, `NEXTAUTH_SECRET`
+- `DATABASE_URL`: PostgreSQL connection
+- `NEXT_PUBLIC_APP_URL`, `BETTER_AUTH_URL`, `AUTH_SECRET`
 - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
+- `DOKU_CLIENT_ID`, `DOKU_SECRET_KEY`, `DOKU_IS_PRODUCTION`
+- Cloudflare R2, Resend, Mixpanel, and optional OpenRouter values as documented in `.env.example`. See [R2 migration](docs/r2-migration.md) for setup, verification and Cloudinary cutover.
 
 3. Setup database
 
@@ -96,6 +92,9 @@ Visit `http://localhost:3000`
 
 ```bash
 npm run lint
+npm run test
+npx tsc --noEmit
+npm run build
 ```
 
 ### Database
@@ -107,7 +106,7 @@ npx prisma migrate dev --name migration_name
 
 ## Deployment
 
-Deploy on Vercel, Fly.io, or VPS with MySQL database.
+Deploy on Vercel or another Node.js host with a PostgreSQL database. Apply committed Prisma migrations before promoting a release.
 
 ## License
 

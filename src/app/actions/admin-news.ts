@@ -1,8 +1,11 @@
 "use server";
 
+import { Prisma } from "@prisma/client";
+import { newsSchema } from "@/lib/admin-validation";
+import { paginationSchema } from "@/lib/contracts";
 import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
-import { requireAdmin } from "./admin";
+import { requireAdmin } from "@/server/auth";
 
 export interface AdminNewsFormData {
   title: string;
@@ -16,6 +19,9 @@ export interface AdminNewsFormData {
 export async function adminGetAllNews(page: number = 1, limit: number = 20, search: string = "") {
   await requireAdmin();
 
+  const paging = paginationSchema.parse({ page, pageSize: limit });
+  page = paging.page;
+  limit = paging.pageSize;
   const skip = (page - 1) * limit;
 
   const where = search
@@ -80,6 +86,7 @@ export async function adminCreateNews(data: AdminNewsFormData) {
   const session = await requireAdmin();
 
   try {
+    data = newsSchema.parse(data);
     const news = await prisma.news.create({
       data: {
         title: data.title,
@@ -95,12 +102,11 @@ export async function adminCreateNews(data: AdminNewsFormData) {
     revalidatePath("/admin/news");
     revalidatePath("/news");
     return { news, error: null };
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  } catch (error: any) {
-    if (error?.code === "P2002") {
+  } catch (error: unknown) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
       return { news: null, error: "A news with that slug already exists." };
     }
-    console.error("Error creating news:", error);
+    console.error("Error creating news:", error instanceof Error ? error.name : "UnknownError");
     return { news: null, error: "Failed to create news." };
   }
 }
@@ -109,6 +115,7 @@ export async function adminUpdateNews(id: string, data: Partial<AdminNewsFormDat
   await requireAdmin();
 
   try {
+    data = newsSchema.partial().parse(data);
     const news = await prisma.news.update({
       where: { id },
       data: {
@@ -125,12 +132,11 @@ export async function adminUpdateNews(id: string, data: Partial<AdminNewsFormDat
     revalidatePath("/news");
     revalidatePath(`/news/${news.slug}`);
     return { error: null };
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  } catch (error: any) {
-    if (error?.code === "P2002") {
+  } catch (error: unknown) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
       return { error: "A news with that slug already exists." };
     }
-    console.error("Error updating news:", error);
+    console.error("Error updating news:", error instanceof Error ? error.name : "UnknownError");
     return { error: "Failed to update news." };
   }
 }
@@ -169,9 +175,8 @@ export async function adminDeleteNews(id: string) {
     revalidatePath("/admin/news");
     revalidatePath("/news");
     return { error: null };
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  } catch (error: any) {
-    console.error("Error deleting news:", error);
+  } catch (error: unknown) {
+    console.error("Error deleting news:", error instanceof Error ? error.name : "UnknownError");
     return { error: "Failed to delete news." };
   }
 }

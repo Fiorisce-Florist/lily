@@ -7,6 +7,29 @@ const eslintConfig = defineConfig([
   ...nextVitals,
   ...nextTs,
   prettier,
+  {
+    files: [
+      "src/modules/**/*.{ts,tsx}",
+      "src/components/**/*.{ts,tsx}",
+      "src/context/**/*.{ts,tsx}",
+    ],
+    ignores: ["src/modules/AdminModule/components/operational-issues.tsx"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [{ name: "@/lib/prisma", message: "UI must use an action or safe DTO." }],
+          patterns: [
+            {
+              group: ["@/server/**"],
+              allowTypeImports: true,
+              message: "Runtime server modules cannot be imported by UI.",
+            },
+          ],
+        },
+      ],
+    },
+  },
   // Override default ignores of eslint-config-next.
   globalIgnores([
     // Default ignores of eslint-config-next:
@@ -18,7 +41,11 @@ const eslintConfig = defineConfig([
     "node_modules/**",
     "public/**",
     "coverage/**",
+    ".test-postgres/**",
+    ".test-artifacts/**",
+    "test-results/**",
+    "playwright-report/**",
   ]),
-])
+]);
 
-export default eslintConfig
+export default eslintConfig;

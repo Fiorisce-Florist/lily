@@ -77,6 +77,7 @@ export function OccasionSection() {
                 src={occasion.image}
                 alt={dictionary.landing.occasions.items[occasion.slug]}
                 fill
+                sizes="(max-width: 768px) 100vw, 33vw"
                 className="object-cover transition-transform duration-700 ease-out group-hover:scale-105"
               />
               <div className="absolute inset-0 z-20 flex flex-col justify-end p-6 sm:p-8">

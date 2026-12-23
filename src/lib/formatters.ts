@@ -10,6 +10,7 @@ export function formatPrice(v: number | string): string {
 export function formatShortDate(iso: string | Date | null | undefined): string {
   if (!iso) return "N/A";
   return new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Jakarta",
     month: "short",
     day: "numeric",
     year: "numeric",
@@ -19,6 +20,7 @@ export function formatShortDate(iso: string | Date | null | undefined): string {
 export function formatLongDate(iso: string | Date | null | undefined): string {
   if (!iso) return "N/A";
   return new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Jakarta",
     month: "long",
     day: "numeric",
     year: "numeric",

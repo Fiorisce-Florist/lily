@@ -18,6 +18,7 @@ export interface CheckoutLineItem {
 }
 
 export interface CreateCheckoutInput {
+  requestId?: string;
   orderNumber: string;
   amount: number;
   customer: CheckoutCustomer;
@@ -35,5 +36,11 @@ export interface CreateCheckoutResult {
 
 export interface PaymentProvider {
   readonly method: string;
+  getStatus(
+    identifier: string
+  ): Promise<{ status: string; amount: number; method: string; paidAt?: Date } | null>;
   createCheckout(input: CreateCheckoutInput): Promise<CreateCheckoutResult>;
 }
+
+/** No provider request was dispatched; the cart can safely be released. */
+export class PaymentConfigurationError extends Error {}

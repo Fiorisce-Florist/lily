@@ -1,4 +1,4 @@
-"use client";
+import { OperationalIssues } from "../components/operational-issues";
 
 import * as React from "react";
 import Link from "next/link";
@@ -25,6 +25,7 @@ function JsonBlock({ value }: { value: unknown }) {
 export function PaymentLogsView({ data }: { data: CheckoutLogsData }) {
   return (
     <div className="space-y-6">
+      <OperationalIssues />
       <div>
         <h1 className="flex items-center gap-2 text-2xl font-fraunces font-semibold text-neutral-900 dark:text-cornsilk-100">
           <CreditCard className="h-6 w-6 text-blush-500" />

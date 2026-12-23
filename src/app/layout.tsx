@@ -22,6 +22,7 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
+  metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000"),
   title: {
     default: "Fiorisce | Premium Florist & Floral Arrangements",
     template: "%s | Fiorisce",
@@ -47,13 +48,16 @@ export const metadata: Metadata = {
     description:
       "Where Every Bloom Tells a Story. Discover premium, handcrafted floral arrangements.",
     siteName: "Fiorisce",
+    images: [{ url: "/images/landing/hero-bg-1-rev.jpeg", alt: "Fiorisce floral arrangements" }],
   },
   twitter: {
     card: "summary_large_image",
     title: "Fiorisce | Premium Florist",
     description:
       "Where Every Bloom Tells a Story. Discover premium, handcrafted floral arrangements.",
+    images: ["/images/landing/hero-bg-1-rev.jpeg"],
   },
+  alternates: { canonical: "/" },
   robots: {
     index: true,
     follow: true,
@@ -77,6 +81,7 @@ import { CartProvider } from "@/context/cart-context";
 import { FloatingContactButton } from "@/components/elements/floating-contact-button";
 import { AnalyticsProvider } from "@/components/elements/analytics-provider";
 import { AiConcierge } from "@/components/elements/ai-concierge";
+import { LanguageDocumentSync } from "@/components/elements/language-document-sync";
 
 export default function RootLayout({
   children,
@@ -103,6 +108,7 @@ export default function RootLayout({
           <SessionProvider>
             <CartProvider>
               <TooltipProvider>
+                <LanguageDocumentSync />
                 <Suspense fallback={null}>
                   <AnalyticsProvider />
                 </Suspense>

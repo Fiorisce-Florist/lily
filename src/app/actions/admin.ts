@@ -1,7 +1,5 @@
 "use server";
-import { headers } from "next/headers";
 
-import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { revalidatePath, revalidateTag } from "next/cache";
 import { Prisma, ProductStatus, TagType } from "@prisma/client";
@@ -15,35 +13,17 @@ import {
 
 // ─── Auth guard ───────────────────────────────────────────────────────────────
 
-import { expireStaleOrders } from "./orders";
-
-function getCheckoutPhoneFromLogs(logs: Array<{ requestBody: unknown }>) {
-  for (const log of logs) {
-    const requestBody = log.requestBody as {
-      customer?: { phone?: unknown };
-    } | null;
-    const phone = requestBody?.customer?.phone;
-    if (typeof phone === "string" && phone.trim()) {
-      return phone;
-    }
-  }
-
-  return null;
-}
-
-export async function requireAdmin() {
-  const session = await auth.api.getSession({ headers: await headers() });
-  if (!session?.user?.id || session.user.role !== "ADMIN") {
-    throw new Error("Unauthorized: Admin access required.");
-  }
-  return session;
-}
+import { requireAdmin } from "@/server/auth";
+import { fulfillOrder } from "@/server/orders/transitions";
+import { adminProductSchema, categorySchema, tagSchema } from "@/lib/admin-validation";
+import { customerSnapshotSchema, readAddressSnapshot } from "@/lib/order-snapshot";
+import { z } from "zod";
+import { paginationSchema, uuid, fulfillmentSchema, errorMessage } from "@/lib/contracts";
 
 // ─── Dashboard Stats ──────────────────────────────────────────────────────────
 
 export async function adminGetDashboardStats() {
   await requireAdmin();
-  await expireStaleOrders(); // Lazy expiration
 
   const [totalProducts, activeProducts, totalOrders, totalUsers, revenueResult, recentOrders] =
     await Promise.all([
@@ -112,6 +92,7 @@ export async function adminGetPickupAvailability() {
 export async function adminSetPickupAvailability(date: string, isOpen: boolean) {
   await requireAdmin();
 
+  isOpen = z.boolean().parse(isOpen);
   if (!isDateKeyInPickupWindow(date)) {
     return {
       error: "Date must be within the current 30-day pickup/delivery window.",
@@ -145,6 +126,7 @@ export async function adminGetSiteSettings() {
 }
 
 export async function adminSetAiConciergeEnabled(enabled: boolean) {
+  enabled = z.boolean().parse(enabled);
   await requireAdmin();
 
   await prisma.siteSetting.upsert({
@@ -176,6 +158,10 @@ export async function adminGetAllProducts(
 ) {
   await requireAdmin();
 
+  const paging = paginationSchema.parse({ page, pageSize: limit });
+  page = paging.page;
+  limit = paging.pageSize;
+  search = z.string().max(200).parse(search);
   const skip = (page - 1) * limit;
 
   const where: Prisma.ProductWhereInput = search
@@ -256,6 +242,7 @@ export async function adminCreateProduct(data: AdminProductFormData) {
   await requireAdmin();
 
   try {
+    data = adminProductSchema.parse(data);
     const product = await prisma.product.create({
       data: {
         name: data.name,
@@ -298,18 +285,18 @@ export async function adminCreateProduct(data: AdminProductFormData) {
     revalidatePath("/shop");
     revalidateTag("products", "max");
     return { product, error: null };
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  } catch (error: any) {
-    if (error?.code === "P2002") {
+  } catch (error: unknown) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
       return { product: null, error: "A product with that slug already exists." };
     }
-    console.error("Error creating product:", error);
+    console.error("Error creating product:", error instanceof Error ? error.name : "UnknownError");
     return { product: null, error: "Failed to create product." };
   }
 }
 
 export async function adminGetProduct(id: string) {
   await requireAdmin();
+  uuid.parse(id);
 
   const product = await prisma.product.findUnique({
     where: { id },
@@ -351,8 +338,10 @@ export async function adminGetProduct(id: string) {
 
 export async function adminUpdateProduct(id: string, data: Partial<AdminProductFormData>) {
   await requireAdmin();
+  uuid.parse(id);
 
   try {
+    data = adminProductSchema.partial().parse(data);
     await prisma.$transaction(async (tx) => {
       await tx.product.update({
         where: { id },
@@ -369,6 +358,9 @@ export async function adminUpdateProduct(id: string, data: Partial<AdminProductF
 
       // Update primary image if provided
       if (data.imageUrl !== undefined) {
+        const existingPrimary = await tx.productImage.findFirst({
+          where: { productId: id, isPrimary: true },
+        });
         // Set all existing images to non-primary
         await tx.productImage.updateMany({
           where: { productId: id },
@@ -376,9 +368,6 @@ export async function adminUpdateProduct(id: string, data: Partial<AdminProductF
         });
 
         // Check if a primary image exists, update or create
-        const existingPrimary = await tx.productImage.findFirst({
-          where: { productId: id, isPrimary: true },
-        });
 
         if (existingPrimary) {
           await tx.productImage.update({
@@ -409,7 +398,7 @@ export async function adminUpdateProduct(id: string, data: Partial<AdminProductF
         for (const v of incoming) {
           if (v.id) {
             await tx.productVariant.update({
-              where: { id: v.id },
+              where: { id: v.id, productId: id },
               data: {
                 variantName: v.variantName,
                 additionalPrice: v.additionalPrice,
@@ -456,18 +445,18 @@ export async function adminUpdateProduct(id: string, data: Partial<AdminProductF
     revalidateTag("products", "max");
 
     return { error: null };
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  } catch (error: any) {
-    if (error?.code === "P2002") {
+  } catch (error: unknown) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
       return { error: "A product with that slug already exists." };
     }
-    console.error("Error updating product:", error);
+    console.error("Error updating product:", error instanceof Error ? error.name : "UnknownError");
     return { error: "Failed to update product." };
   }
 }
 
 export async function adminToggleProductStatus(id: string) {
   await requireAdmin();
+  uuid.parse(id);
 
   const product = await prisma.product.findUnique({
     where: { id },
@@ -491,6 +480,7 @@ export async function adminToggleProductStatus(id: string) {
 
 export async function adminDeleteProduct(id: string) {
   await requireAdmin();
+  uuid.parse(id);
 
   // Soft delete: set to INACTIVE and unavailable
   await prisma.product.update({
@@ -514,14 +504,19 @@ export async function adminGetAllOrders(
   status: string = "all"
 ) {
   await requireAdmin();
-  await expireStaleOrders(); // Lazy expiration
 
+  const paging = paginationSchema.parse({ page, pageSize: limit });
+  page = paging.page;
+  limit = paging.pageSize;
+  search = z.string().max(200).parse(search);
   const skip = (page - 1) * limit;
 
   const where: Prisma.OrderWhereInput = {};
 
   if (status !== "all") {
-    where.status = status as Prisma.OrderWhereInput["status"];
+    where.status = z
+      .enum(["PENDING", "PAID", "PROCESSING", "SHIPPED", "COMPLETED", "CANCELLED"])
+      .parse(status);
   }
 
   if (search) {
@@ -567,6 +562,7 @@ export async function adminGetAllOrders(
 
 export async function adminGetOrder(id: string) {
   await requireAdmin();
+  uuid.parse(id);
 
   const order = await prisma.order.findUnique({
     where: { id },
@@ -577,6 +573,7 @@ export async function adminGetOrder(id: string) {
       payment: {
         include: {
           logs: {
+            take: 50,
             orderBy: { createdAt: "desc" },
           },
         },
@@ -592,40 +589,65 @@ export async function adminGetOrder(id: string) {
 
   const checkoutLogs = await prisma.checkoutLog.findMany({
     where: { orderNumber: order.orderNumber },
+    take: 50,
     orderBy: { createdAt: "desc" },
   });
 
-  const plainOrder = JSON.parse(JSON.stringify(order));
-  const plainCheckoutLogs = JSON.parse(JSON.stringify(checkoutLogs));
-  const customerPhone = getCheckoutPhoneFromLogs(plainCheckoutLogs);
-
+  const customer = customerSnapshotSchema.safeParse(order.customerSnapshot);
   const serializedOrder = {
-    ...plainOrder,
-    customerPhone,
-    subtotal: Number(plainOrder.subtotal),
-    shippingCost: Number(plainOrder.shippingCost),
-    totalAmount: Number(plainOrder.totalAmount),
-    items: plainOrder.items.map((item: Record<string, unknown>) => ({
-      ...item,
-      unitPrice: Number(item.unitPrice),
-      price: Number(item.unitPrice), // mapped for UI
-    })),
-    payment: plainOrder.payment
+    ...order,
+    createdAt: order.createdAt.toISOString(),
+    updatedAt: order.updatedAt.toISOString(),
+    deliveryDate: order.deliveryDate?.toISOString() ?? null,
+    customerPhone: customer.success ? customer.data.phone : null,
+    user: customer.success
       ? {
-          ...plainOrder.payment,
-          amount: Number(plainOrder.payment.amount),
+          name: `${customer.data.firstName} ${customer.data.lastName}`.trim(),
+          email: customer.data.email,
+          phone: customer.data.phone,
+        }
+      : order.user,
+    address: readAddressSnapshot(order.addressSnapshot) ?? order.address,
+    subtotal: Number(order.subtotal),
+    shippingCost: Number(order.shippingCost),
+    totalAmount: Number(order.totalAmount),
+    items: order.items.map((item) => ({
+      ...item,
+      createdAt: item.createdAt.toISOString(),
+      updatedAt: item.updatedAt.toISOString(),
+      unitPrice: Number(item.unitPrice),
+      price: Number(item.unitPrice),
+    })),
+    payment: order.payment
+      ? {
+          ...order.payment,
+          amount: Number(order.payment.amount),
+          paidAt: order.payment.paidAt?.toISOString() ?? null,
+          createdAt: order.payment.createdAt.toISOString(),
+          updatedAt: order.payment.updatedAt.toISOString(),
+          logs: order.payment.logs.map((log) => ({
+            ...log,
+            createdAt: log.createdAt.toISOString(),
+            updatedAt: log.updatedAt.toISOString(),
+          })),
         }
       : null,
-    checkoutLogs: plainCheckoutLogs.map((log: Record<string, unknown>) => ({
+    statusHistories: order.statusHistories.map((history) => ({
+      ...history,
+      createdAt: history.createdAt.toISOString(),
+      updatedAt: history.updatedAt.toISOString(),
+    })),
+    checkoutLogs: checkoutLogs.map((log) => ({
       ...log,
-      amount: log.amount === null || log.amount === undefined ? null : Number(log.amount),
+      amount: log.amount === null ? null : Number(log.amount),
+      createdAt: log.createdAt.toISOString(),
     })),
   };
-
   return { order: serializedOrder, error: null };
 }
 
 export async function adminGetCheckoutLogs(limit: number = 50) {
+  limit = paginationSchema.parse({ pageSize: limit }).pageSize;
   await requireAdmin();
 
   const logs = await prisma.checkoutLog.findMany({
@@ -659,40 +681,13 @@ export async function adminGetCheckoutLogs(limit: number = 50) {
 
 export async function adminUpdateOrderStatus(orderId: string, newStatus: string) {
   const session = await requireAdmin();
-
-  const order = await prisma.order.findUnique({ where: { id: orderId }, select: { status: true } });
-  if (!order) return { error: "Order not found." };
-
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const queries: any[] = [
-    prisma.order.update({
-      where: { id: orderId },
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      data: { status: newStatus as any },
-    }),
-    prisma.orderStatusHistory.create({
-      data: {
-        orderId,
-        oldStatus: order.status,
-        newStatus,
-        changedBy: session.user.id,
-      },
-    }),
-  ];
-
-  if (newStatus === "PAID" || newStatus === "PROCESSING") {
-    queries.push(
-      prisma.payment.updateMany({
-        where: { orderId },
-        data: { status: "PAID", paidAt: new Date() },
-      })
-    );
-  }
-
-  await prisma.$transaction(queries);
-
+  const parsed = fulfillmentSchema.safeParse(newStatus);
+  if (!uuid.safeParse(orderId).success || !parsed.success)
+    return { error: "Invalid fulfillment status." };
+  const result = await fulfillOrder(orderId, parsed.data, session.user.id);
   revalidatePath("/admin/orders");
-  return { error: null };
+  revalidatePath("/orders");
+  return result;
 }
 
 // ─── Category helpers ─────────────────────────────────────────────────────────
@@ -708,6 +703,7 @@ export async function adminGetCategories() {
 
 export async function adminGetCategory(id: string) {
   await requireAdmin();
+  uuid.parse(id);
   return prisma.category.findUnique({ where: { id } });
 }
 
@@ -719,13 +715,14 @@ export async function adminCreateCategory(data: {
   await requireAdmin();
 
   try {
+    data = categorySchema.parse(data);
     const category = await prisma.category.create({ data });
     revalidatePath("/admin/categories");
     revalidateTag("categories", "max");
+    revalidateTag("products", "max");
     return { category, error: null };
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  } catch (e: any) {
-    return { category: null, error: e.message || "Failed to create category" };
+  } catch (e: unknown) {
+    return { category: null, error: errorMessage(e) };
   }
 }
 
@@ -734,28 +731,30 @@ export async function adminUpdateCategory(
   data: { name: string; slug: string; description?: string }
 ) {
   await requireAdmin();
+  uuid.parse(id);
 
   try {
+    data = categorySchema.parse(data);
     const updated = await prisma.category.update({ where: { id }, data });
     revalidatePath("/admin/categories");
     revalidateTag("categories", "max");
+    revalidateTag("products", "max");
     return { category: updated, error: null };
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  } catch (e: any) {
-    return { category: null, error: e.message || "Failed to update category" };
+  } catch (e: unknown) {
+    return { category: null, error: errorMessage(e) };
   }
 }
 
 export async function adminDeleteCategory(id: string) {
   await requireAdmin();
+  uuid.parse(id);
 
   try {
     await prisma.category.delete({ where: { id } });
     revalidatePath("/admin/categories");
     return { success: true, error: null };
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  } catch (e: any) {
-    return { success: false, error: e.message || "Failed to delete category" };
+  } catch (e: unknown) {
+    return { success: false, error: errorMessage(e) };
   }
 }
 
@@ -772,6 +771,7 @@ export async function adminGetTags() {
 
 export async function adminGetTag(id: string) {
   await requireAdmin();
+  uuid.parse(id);
   return prisma.tag.findUnique({ where: { id } });
 }
 
@@ -784,13 +784,14 @@ export async function adminCreateTag(data: {
   await requireAdmin();
 
   try {
+    data = tagSchema.parse(data);
     const tag = await prisma.tag.create({ data });
     revalidatePath("/admin/tags");
     revalidateTag("tags", "max");
+    revalidateTag("products", "max");
     return { tag, error: null };
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  } catch (e: any) {
-    return { tag: null, error: e.message || "Failed to create tag" };
+  } catch (e: unknown) {
+    return { tag: null, error: errorMessage(e) };
   }
 }
 
@@ -799,38 +800,43 @@ export async function adminUpdateTag(
   data: { name: string; slug: string; description?: string; type: TagType }
 ) {
   await requireAdmin();
+  uuid.parse(id);
 
   try {
+    data = tagSchema.parse(data);
     const updated = await prisma.tag.update({ where: { id }, data });
     revalidatePath("/admin/tags");
     revalidateTag("tags", "max");
+    revalidateTag("products", "max");
     return { tag: updated, error: null };
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  } catch (e: any) {
-    return { tag: null, error: e.message || "Failed to update tag" };
+  } catch (e: unknown) {
+    return { tag: null, error: errorMessage(e) };
   }
 }
 
 export async function adminDeleteTag(id: string) {
   await requireAdmin();
+  uuid.parse(id);
 
   try {
     await prisma.tag.delete({ where: { id } });
     revalidatePath("/admin/tags");
     return { success: true, error: null };
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  } catch (e: any) {
-    return { success: false, error: e.message || "Failed to delete tag" };
+  } catch (e: unknown) {
+    return { success: false, error: errorMessage(e) };
   }
 }
 
 // ─── User Management ──────────────────────────────────────────────────────────
 
-export async function adminGetAllUsers() {
+export async function adminGetAllUsers(page = 1) {
+  page = paginationSchema.parse({ page }).page;
   await requireAdmin();
 
   const users = await prisma.user.findMany({
-    orderBy: { createdAt: "desc" },
+    take: 20,
+    skip: (page - 1) * 20,
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     include: {
       _count: { select: { orders: true } },
     },
@@ -850,6 +856,7 @@ export async function adminGetAllUsers() {
 
 export async function adminToggleUserRole(userId: string) {
   const session = await requireAdmin();
+  uuid.parse(userId);
 
   // Prevent admins from demoting themselves
   if (userId === session.user.id) {
@@ -872,4 +879,9 @@ export async function adminToggleUserRole(userId: string) {
 
   revalidatePath("/admin/users");
   return { error: null, newRole };
+}
+
+export async function adminGetUserCount() {
+  await requireAdmin();
+  return prisma.user.count();
 }

@@ -1,145 +1,37 @@
-# Fiorisce - Development Guidelines
+﻿# Fiorisce architecture
 
-## Architecture Principles
+Fiorisce is a modular monolith built with Next.js App Router, PostgreSQL/Prisma, Better Auth, DOKU Checkout, Resend, and Mixpanel.
 
-This project follows Clean Architecture and Domain-Driven Design principles:
+## Boundaries
 
-### 1. **Separation of Concerns**
+- `src/app` owns routes and thin mutation adapters. Every protected action/API authorizes requests itself. Proxy redirects are navigation conveniences, not the authorization boundary.
+- `src/server` contains server-only cart/checkout services, order queries and transitions, authorization guards, maintenance jobs, and distributed rate limits.
+- `src/modules` contains feature UI, presentation state, and client hooks. UI imports safe DTO types and action adapters, never Prisma or runtime server services. Operational admin server components are explicit exceptions.
+- `src/lib` contains shared pure rules and validators plus integration entry points. Database/payment/email integration modules are marked server-only. Pure validators and DTO types can be used by either runtime.
+- Existing catalog/admin/profile adapters still contain some queries. Refactoring these into feature services is incremental; do not introduce a generic repository layer solely to wrap Prisma calls.
 
-- **Presentation Layer** (`app/components`, `app/(auth)`, `app/(main)`): UI components and pages
-- **Business Logic Layer** (`app/lib`, `app/api`): Business rules and API routes
-- **Data Layer** (`prisma/schema.prisma`): Database models and queries
+## Transaction rules
 
-### 2. **Folder Structure**
+Cart mutations and checkout preparation lock the cart row. Selected cart lines are reserved by a persisted checkout attempt before any external payment request. Guest merges have an idempotency key. Money calculations use Decimal; provider invoices use whole IDR.
 
-```
-app/
-├── (auth)/                    # Route group for authentication
-│   ├── login/
-│   └── register/
-├── (main)/                    # Route group for public pages
-│   ├── products/
-│   ├── cart/
-│   └── checkout/
-├── admin/                     # Admin dashboard routes
-├── api/                       # API routes
-│   ├── auth/
-│   ├── products/
-│   └── orders/
-├── components/
-│   ├── ui/                   # Reusable UI primitives (buttons, inputs)
-│   ├── features/             # Feature-specific components
-│   ├── layout/               # Layout components (navbar, footer)
-│   ├── product/              # Product-related components
-│   ├── cart/                 # Cart-related components
-│   └── admin/                # Admin-specific components
-├── lib/                      # Shared utilities
-│   ├── prisma.ts            # Prisma client singleton
-│   ├── auth.ts              # NextAuth configuration
-│   └── utils.ts             # Helper functions
-└── types/                    # TypeScript type definitions
-```
+Provider calls happen outside database transactions. Checkout timeout and response/storage failures preserve the order as pending for reconciliation. An attempt never automatically dispatches another create request. Use the existing order to recover.
 
-### 3. **Component Organization**
+Webhook, reconciliation, and fulfillment use the same order-row lock and shared transition rules. Verified DOKU success wins over pending/expiry, including late success; fulfillment never regresses. Admins cannot confirm payment. Status history identifies system or admin changes.
 
-- **UI Components**: Small, reusable components (Button, Input, Card)
-- **Feature Components**: Business logic components (ProductCard, CartItem)
-- **Page Components**: Route-specific components
+Outbox insertion is atomic with the corresponding order transition. Workers use database leases, stable idempotency keys, and bounded retries. Reading orders never expires or mutates them.
 
-### 4. **API Routes Structure**
+## Data and cache
 
-```
-app/api/
-├── auth/[...nextauth]/       # Authentication endpoints
-├── products/                 # Product CRUD
-│   ├── route.ts             # GET /api/products, POST /api/products
-│   └── [id]/
-│       └── route.ts         # GET, PATCH, DELETE /api/products/:id
-├── cart/                     # Cart operations
-└── orders/                   # Order management
-```
+Order contact and address snapshots preserve checkout details independently of mutable profiles and diagnostic logs. DTOs expose only the data their consumers need. Input is validated at server boundaries with Zod; user and resource ownership are checked independently.
 
-### 5. **Database Layer**
+Catalog cache entries expire after five minutes. Database exceptions escape the cached function, so failures cannot become cached empty results. Product/category/tag mutations invalidate embedded catalog data. User-specific queries never share public catalog caches.
 
-- Use Prisma ORM for type-safe database access
-- Define relationships clearly in schema
-- Use transactions for operations affecting multiple tables
-- Implement soft deletes where appropriate
+Orders and users use server pagination with URL state. Query indexes match expiration/reconciliation and user-history access patterns. Configure runtime database pools for the hosting connection budget.
 
-### 6. **State Management**
+## Operations and tests
 
-- Server Components by default (Next.js 16)
-- Client Components only when needed (forms, interactivity)
-- Use React Server Actions for mutations
-- URL state for filters and pagination
+See `docs/reliability-release.md` for the one-minute scheduler, secrets, logging/redaction, data retention, migration/rollback procedure, and recovery of UNKNOWN/NEEDS_REVIEW payments.
 
-### 7. **Security Best Practices**
+Unit tests cover pure rules. Integration tests use disposable PostgreSQL to exercise authentication, locks, idempotency, payment races, job leases, and shared limits. Playwright tests run the actual Next.js UI with a local DOKU fake. CI verifies migrations, lint, types, unit/integration tests, production build, and browser flows.
 
-- Input validation on all forms
-- SQL injection prevention via Prisma
-- XSS protection (React escapes by default)
-- CSRF protection via NextAuth
-- Rate limiting on API routes
-- Role-based access control
-
-### 8. **Performance Optimization**
-
-- Image optimization via Next.js Image component
-- Lazy loading for heavy components
-- Database query optimization (select only needed fields)
-- Caching strategies for product listings
-- Static generation where possible
-
-### 9. **Code Style**
-
-- TypeScript strict mode enabled
-- ESLint + Prettier for code formatting
-- Functional components with hooks
-- Async/await over promises
-- Explicit return types for functions
-
-### 10. **Testing Strategy**
-
-- Unit tests for business logic
-- Integration tests for API routes
-- E2E tests for critical user flows
-- Mock external services (payment gateway)
-
-## Development Workflow
-
-1. **Feature Development**
-   - Create feature branch from `main`
-   - Implement feature with tests
-   - Run linter and tests locally
-   - Create pull request
-
-2. **Code Review**
-   - At least one approval required
-   - Check for architectural consistency
-   - Verify test coverage
-   - Ensure documentation is updated
-
-3. **Deployment**
-   - Automated CI/CD via GitHub Actions
-   - Staging environment for testing
-   - Production deployment after approval
-
-## Naming Conventions
-
-- **Files**: kebab-case (`product-card.tsx`)
-- **Components**: PascalCase (`ProductCard`)
-- **Functions**: camelCase (`getProductById`)
-- **Constants**: UPPER_SNAKE_CASE (`MAX_CART_ITEMS`)
-- **Database**: snake_case (`user_id`, `created_at`)
-
-## Module Dependencies
-
-```
-Presentation Layer
-    ↓
-Business Logic Layer
-    ↓
-Data Layer
-```
-
-Never allow Data Layer to depend on Presentation Layer.
+Read the installed Next.js guides before changing framework conventions. Preserve the Mixpanel event and identity contract in `AGENTS.md`.
