@@ -45,6 +45,7 @@ test.beforeEach(async ({ page }) => {
 async function signup(page: Page) {
   const email = `${randomUUID()}@example.com`;
   const response = await page.request.post("/api/auth/sign-up/email", {
+    headers: { Origin: "http://localhost:3000" },
     data: { name: "E2E Customer", email, password: "e2e-password-1234", role: "ADMIN" },
   });
   expect(response.ok()).toBeTruthy();
