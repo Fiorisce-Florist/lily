@@ -1,4 +1,5 @@
 import "server-only";
+import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 
@@ -19,10 +20,12 @@ export async function transaction<T>(
   }
 }
 export async function lockCart(tx: Prisma.TransactionClient, userId: string) {
-  const cart = await tx.cart.upsert({
+  await tx.$executeRaw`
+    INSERT INTO carts (id, user_id, created_at, updated_at)
+    VALUES (${randomUUID()}, ${userId}, NOW(), NOW())
+    ON CONFLICT (user_id) DO NOTHING`;
+  const cart = await tx.cart.findUniqueOrThrow({
     where: { userId },
-    create: { userId },
-    update: {},
     select: { id: true },
   });
   await tx.$queryRaw`SELECT id FROM carts WHERE id = ${cart.id} FOR UPDATE`;
