@@ -19,6 +19,7 @@ import { formatLongDate, formatPrice } from "@/lib/formatters";
 import type { adminGetOrder } from "@/app/actions/admin";
 import { canFulfill } from "@/lib/payment-state";
 const ORDER_STATUSES = ["PROCESSING", "SHIPPED", "COMPLETED"] as const;
+const subscribeToHydration = () => () => {};
 
 function formatJson(value: unknown) {
   if (value === null || value === undefined) return "null";
@@ -41,6 +42,7 @@ export function OrderDetailView({
 }) {
   const router = useRouter();
   const [isUpdating, setIsUpdating] = React.useState(false);
+  const isMounted = React.useSyncExternalStore(subscribeToHydration, () => true, () => false);
 
   const handleStatusChange = async (value: string) => {
     setIsUpdating(true);
@@ -222,7 +224,11 @@ export function OrderDetailView({
               <Select
                 value=""
                 onValueChange={handleStatusChange}
-                disabled={isUpdating || !ORDER_STATUSES.some((s) => canFulfill(order.status, s))}
+                disabled={
+                  !isMounted ||
+                  isUpdating ||
+                  !ORDER_STATUSES.some((s) => canFulfill(order.status, s))
+                }
               >
                 <SelectTrigger className="w-full font-inter">
                   <SelectValue placeholder="Status" />

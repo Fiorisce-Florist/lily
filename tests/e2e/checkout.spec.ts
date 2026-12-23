@@ -113,7 +113,9 @@ test("guest cart merges on login; checkout redirects; DOKU confirms; admin fulfi
   expect(notify.ok()).toBeTruthy();
   await db.user.update({ where: { id: userId }, data: { role: "ADMIN" } });
   await page.goto(`/admin/orders/${order.id}`);
+  await expect(page.getByRole("combobox")).toBeEnabled();
   await page.getByRole("combobox").click();
+  await expect(page.getByRole("combobox")).toHaveAttribute("aria-expanded", "true");
   await expect(page.getByRole("option", { name: "PAID", exact: true })).toHaveCount(0);
   await page.getByRole("option", { name: "PROCESSING", exact: true }).click();
   await expect
