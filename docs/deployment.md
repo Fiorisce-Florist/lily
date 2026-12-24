@@ -18,6 +18,8 @@ Before enabling deployments, confirm automatic Git deployments are disabled for 
 
 Once ready, set the repository variable `PRODUCTION_DEPLOY_ENABLED=true` and run the Verify workflow manually on main. Future merges trigger deployment automatically. The job checks that its SHA is still main, downloads the Vercel Production settings, checks required configuration, applies Prisma migrations, builds using production settings, creates a staged production deployment, and smoke-tests home/shop/news before promotion. Only one production deployment job runs at a time. Configure Node.js 22 in Vercel to match CI.
 
+For cron-job.org, create a disabled GET job targeting the production `/api/internal/maintenance` URL, scheduled every minute in Asia/Jakarta. Set the custom `Authorization` header to `Bearer <CRON_SECRET>` matching Vercel Production. Configure a 60-second timeout and failure notifications. Store its API key locally as `CRON_JOB_API_KEY` for provisioning only. Enable the job after deployment, verify successful executions, and use the deployment protection bypass header if the production endpoint is protected. Keep request/response saving disabled. A request with no or incorrect bearer token must return 401.
+
 ## Failures and rollback
 
 CI failures block deployment. Staged smoke failures leave production domains on the previous build. A newer main commit prevents an older job from promoting. If configuration is missing, fill the Vercel variables or GitHub secrets and rerun the workflow on main. Failed Prisma migrations require diagnosis and explicit recovery before retrying; do not reset the production database.
