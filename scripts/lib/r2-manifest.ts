@@ -1,5 +1,40 @@
 import { mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { z } from "zod";
+
+const receiptExceptionSchema = z
+  .object({
+    table: z.literal("payment"),
+    id: z.uuid(),
+    oldUrl: z.url().refine((value) => {
+      const url = new URL(value);
+      return (
+        url.protocol === "https:" &&
+        url.hostname === "res.cloudinary.com" &&
+        !url.username &&
+        !url.password
+      );
+    }),
+    reason: z.literal("source_not_found"),
+  })
+  .strict();
+export type ReceiptException = z.infer<typeof receiptExceptionSchema>;
+
+export async function readReceiptExceptions(path: string, target: Target) {
+  return z.array(receiptExceptionSchema).parse(await readManifest(path, target));
+}
+
+export function isReceiptException(
+  reference: { table: string; id: string; oldUrl: string },
+  exceptions: ReceiptException[]
+) {
+  return exceptions.some(
+    (entry) =>
+      entry.table === reference.table &&
+      entry.id === reference.id &&
+      entry.oldUrl === reference.oldUrl
+  );
+}
 
 export function migrationTarget(env: NodeJS.ProcessEnv) {
   const database = new URL(env.DATABASE_URL!);

@@ -1,9 +1,17 @@
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { PrismaClient } from "@prisma/client";
 import { GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import sharp from "sharp";
 import { r2Config } from "../src/server/media/r2";
-import { migrationTarget, readManifest, writeManifest, withManifestLock } from "./lib/r2-manifest";
+import {
+  migrationTarget,
+  readManifest,
+  writeManifest,
+  withManifestLock,
+  readReceiptExceptions,
+  isReceiptException,
+} from "./lib/r2-manifest";
 
 type Table = "productImage" | "productVariant" | "news" | "payment";
 type Entry = {
@@ -190,16 +198,28 @@ async function update(entry: Entry, rollback: boolean) {
 }
 
 async function main(operation: string) {
-  const references = await inventory();
+  const exceptionsPath = process.env.R2_MIGRATION_EXCEPTIONS ?? `${manifestPath}.exceptions.json`;
+  const exceptions = existsSync(exceptionsPath)
+    ? await readReceiptExceptions(exceptionsPath, migrationTarget(process.env))
+    : [];
+  const allReferences = await inventory();
+  const references = allReferences.filter(
+    (reference) => !isReceiptException(reference, exceptions)
+  );
   const publicReferences = references.filter((r) => r.table !== "payment");
   console.log({
     publicReferences: publicReferences.length,
     uniquePublicImages: new Set(publicReferences.map((r) => r.oldUrl)).size,
     receipts: references.length - publicReferences.length,
+    retainedExceptions: allReferences.length - references.length,
   });
   if (operation === "dry-run") return;
   if (operation === "copy") return copy(references);
-  const entries = await loadManifest();
+  const manifestEntries = await loadManifest();
+  const entries =
+    operation === "rollback"
+      ? manifestEntries
+      : manifestEntries.filter((entry) => !isReceiptException(entry, exceptions));
   if (operation !== "rollback") {
     const missing = references.filter(
       (r) => !entries.some((e) => e.table === r.table && e.id === r.id && e.oldUrl === r.oldUrl)
@@ -218,7 +238,10 @@ async function main(operation: string) {
   console.log(
     `${operation}: ${updated} rows changed, ${entries.length - updated} skipped (already updated or changed independently).`
   );
-  if (operation === "apply" && (await inventory()).length)
+  if (
+    operation === "apply" &&
+    (await inventory()).some((reference) => !isReceiptException(reference, exceptions))
+  )
     throw new Error("Cloudinary references remain; rerun copy and apply before cutover.");
 }
 
