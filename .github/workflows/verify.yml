@@ -11,9 +11,101 @@ concurrency:
   group: verify-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
-  verify:
+  lint:
+    name: Lint
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/fiorisce_test
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/fiorisce_test
+      AUTH_SECRET: ci-test-secret-with-at-least-32-characters
+      NEXT_PUBLIC_APP_URL: http://localhost:3000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+
+  typecheck:
+    name: Typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/fiorisce_test
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/fiorisce_test
+      AUTH_SECRET: ci-test-secret-with-at-least-32-characters
+      NEXT_PUBLIC_APP_URL: http://localhost:3000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx prisma generate
+      - run: npx next typegen
+      - run: npm run typecheck
+
+  unit:
+    name: Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/fiorisce_test
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/fiorisce_test
+      AUTH_SECRET: ci-test-secret-with-at-least-32-characters
+      NEXT_PUBLIC_APP_URL: http://localhost:3000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx prisma generate
+      - run: npm test
+
+  database:
+    name: Database Tests
+    needs: [lint, typecheck, unit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: fiorisce_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/fiorisce_test
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/fiorisce_test
+      AUTH_SECRET: ci-test-secret-with-at-least-32-characters
+      NEXT_PUBLIC_APP_URL: http://localhost:3000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx prisma generate
+      - run: npm run test:migrations
+      - run: npm run test:integration
+
+  build:
+    name: Build
+    needs: database
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       postgres:
         image: postgres:17
@@ -40,22 +132,73 @@ jobs:
       - run: npm ci
       - run: npx prisma generate
       - run: npm run db:deploy
-      - run: npm run lint
-      - run: npm run typecheck
-      - run: npm test
-      - run: npm run test:migrations
-      - run: npm run test:integration
       - run: npm run build
-      - name: Verify Sharp in traced upload functions
-        run: node scripts/verify-sharp-traces.mjs
+      - run: node scripts/verify-sharp-traces.mjs
+
+  e2e:
+    name: E2E
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: fiorisce_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/fiorisce_test
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/fiorisce_test
+      AUTH_SECRET: ci-test-secret-with-at-least-32-characters
+      NEXT_PUBLIC_APP_URL: http://localhost:3000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx prisma generate
+      - run: npm run db:deploy
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: browser-test-results
-          path: test-results/
+          path: |
+            test-results/
+            playwright-report/
           retention-days: 7
+
+  verify:
+    needs: [lint, typecheck, unit, database, build, e2e]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Require every check to succeed
+        env:
+          NEEDS_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          node --input-type=module -e '
+            const results = JSON.parse(process.env.NEEDS_RESULTS);
+            for (const [job, { result }] of Object.entries(results)) {
+              console.log(`${job}: ${result}`);
+            }
+            if (!Object.values(results).every(({ result }) => result === "success")) {
+              process.exitCode = 1;
+            }
+          '
 
   deploy:
     needs: verify

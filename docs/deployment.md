@@ -1,6 +1,10 @@
 # CI and production deployment
 
-GitHub Actions runs lint, types, unit tests, fresh/upgrade migration checks, integration tests, build and browser tests against PostgreSQL 17. Require pull requests and the `verify` check on main, with branches up to date before merge. CI uses a disposable database and needs no production credentials.
+GitHub Actions separates verification into six named jobs. Lint, Typecheck and Unit Tests run in parallel. All three must pass before Database Tests (fresh/upgrade migrations and integration tests), followed by Build (production build and isolated Sharp trace verification), followed by E2E (Playwright using next dev and mock DOKU). Heavy jobs stop at the first failed stage to save runner time. Typecheck generates Next.js route types without needing a build.
+
+Each check installs dependencies independently with npm caching. Database Tests, Build and E2E each use an isolated PostgreSQL 17 service; no .next artifacts are shared. Failed E2E runs retain browser traces and reports for seven days. Production credentials are only available to the deployment job.
+
+Require pull requests and the `verify` check on main, with branches up to date before merge. The lightweight `verify` job always evaluates all six results and fails if any is failed, canceled or skipped; it is green only when all checks succeeded. CI uses disposable databases and needs no production credentials.
 
 After `verify` succeeds on main, the `deploy` job requests a production build through the Vercel API, pinned to the verified commit SHA. Vercel installs, migrates, builds and deploys using the existing project's settings and Production environment. GitHub never downloads application environment variables or uploads prebuilt output. Automatic Git deployments are disabled in vercel.json so a merge cannot start a build before CI finishes.
 
