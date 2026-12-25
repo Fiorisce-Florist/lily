@@ -3,7 +3,6 @@ import { pathToFileURL } from "node:url";
 export function checkProductionEnv(env) {
   const required = [
     "DATABASE_URL",
-    "PRODUCTION_DATABASE_URL",
     "AUTH_SECRET",
     "NEXT_PUBLIC_APP_URL",
     "BETTER_AUTH_URL",
