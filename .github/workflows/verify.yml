@@ -46,6 +46,8 @@ jobs:
       - run: npm run test:migrations
       - run: npm run test:integration
       - run: npm run build
+      - name: Verify Sharp in traced upload functions
+        run: node scripts/verify-sharp-traces.mjs
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
       - uses: actions/upload-artifact@v4
