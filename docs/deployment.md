@@ -1,27 +1,29 @@
 # CI and production deployment
 
-Pull requests to main require the `verify` check. It uses PostgreSQL 17 in GitHub Actions for lint, types, unit tests, fresh/upgrade migration checks, integration tests, build and browser tests. The production job runs only on main after verification, when the repository variable `PRODUCTION_DEPLOY_ENABLED` equals `true`. Initially leave this variable absent or set it to `false`. `vercel.json` disables automatic Git deployments so the existing production deployment keeps serving while configuration is prepared.
+GitHub Actions runs lint, types, unit tests, fresh/upgrade migration checks, integration tests, build and browser tests against PostgreSQL 17. Require pull requests and the `verify` check on main, with branches up to date before merge. CI uses a disposable database and needs no production credentials.
 
-## GitHub setup
+Vercel builds and deploys the connected `fiorisce-lily` project. Git deployments are enabled only for main. All production configuration stays in Vercel; GitHub no longer downloads production environment variables or deploys prebuilt output.
 
-Require pull requests and the `verify` status check for main, with branches up to date before merge. Use merge commits to preserve the integration history. Create a GitHub environment named `production` restricted to main. Add these secrets to that environment:
+## Vercel setup before merging
 
-- `VERCEL_TOKEN`, scoped to the existing Vercel team/project.
-- `PRODUCTION_DATABASE_URL`, the direct PostgreSQL connection used for Prisma migrations. It must reference the same database/schema as the Vercel Production runtime connection; use the direct Neon endpoint for migrations.
-- `VERCEL_AUTOMATION_BYPASS_SECRET` when deployment protection is enabled, so smoke tests can access the staged URL.
+1. Connect `Fiorisce-Florist/lily`, select main as the Production Branch, and use Node.js 22.
+2. Set the Build Command to `npm run build:vercel` (also declared in vercel.json). Remove any dashboard override using the old build command. Enable automatic system environment variables so `VERCEL_ENV` is available.
+3. Configure Vercel Production using `.env.example`. Add `PRODUCTION_DATABASE_URL`, the direct Neon connection to the same database/schema as the runtime `DATABASE_URL`. Keep credentials as Secret values; public configuration can use Config. Do not put production credentials in GitHub. Keep E2E_TEST_MODE and DOKU_TEST_ORIGIN absent.
+4. In Deployment Checks, add GitHub's `verify` check as required. Keep automatic production domain assignment enabled. This holds promotion until verification passes for the deployed commit. Configure this before merging: without the check, a successful build can go live before CI finishes. See https://vercel.com/docs/deployment-checks.
+5. Confirm database migration history, take a backup, and verify pending migrations against a disposable staging copy before the first production build. Resolve baseline differences explicitly.
 
-Add environment variables `VERCEL_ORG_ID` and `VERCEL_PROJECT_ID` from the local `.vercel/project.json`. Set `PRODUCTION_DEPLOY_ENABLED` as a repository variable, because it is evaluated before the deployment environment is loaded.
+The Production build validates process.env, rejecting missing values and `[SENSITIVE]` placeholders without printing values. It then runs `npm run db:deploy` with the direct connection only in that subprocess, followed by the existing `npm run build` with the original runtime connection. Validation or migration failure stops the build. Preview, Development and local builds do not run migrations. Git preview deployments remain disabled; enabling them later requires a separate preview database and environment configuration.
 
-## First release
+## First release and cleanup
 
-Before enabling deployments, confirm automatic Git deployments are disabled for `fiorisce-lily`. Confirm the deployed database migration history matches the committed history, take a backup, and verify the new migrations against a staging copy. Resolve baseline differences explicitly before the first release. Configure the Production environment in Vercel using `.env.example`, including R2 and a scheduler calling `/api/internal/maintenance` every minute with the CRON_SECRET bearer token. Verify R2 upload and private receipt access as described in `r2-migration.md`. Keep E2E_TEST_MODE and DOKU_TEST_ORIGIN absent from Production.
+Merge the PR only after the Vercel setup above is complete. Confirm the deployment uses the expected main SHA and waits for `verify` before assigning production domains. Manually smoke-test `/`, `/shop`, `/news`, admin login and private receipt access; verify uploads as described in `r2-migration.md`. There is no automatic post-deployment smoke test in GitHub.
 
-Once ready, set the repository variable `PRODUCTION_DEPLOY_ENABLED=true` and run the Verify workflow manually on main. Future merges trigger deployment automatically. The job checks that its SHA is still main, downloads the Vercel Production settings, checks required configuration, applies Prisma migrations, builds using production settings, creates a staged production deployment, and smoke-tests home/shop/news before promotion. Only one production deployment job runs at a time. Configure Node.js 22 in Vercel to match CI.
+After the first successful release, remove GitHub deployment-only secrets `VERCEL_TOKEN`, `PRODUCTION_DATABASE_URL`, and `VERCEL_AUTOMATION_BYPASS_SECRET`, environment variables `VERCEL_ORG_ID` and `VERCEL_PROJECT_ID`, and repository variable `PRODUCTION_DEPLOY_ENABLED`. They are unused by CI. Remove only entries dedicated to this project's old deployment workflow. Vercel tokens used elsewhere need not be revoked.
 
 For cron-job.org, create a disabled GET job targeting the production `/api/internal/maintenance` URL, scheduled every minute in Asia/Jakarta. Set the custom `Authorization` header to `Bearer <CRON_SECRET>` matching Vercel Production. Configure a 60-second timeout and failure notifications. Store its API key locally as `CRON_JOB_API_KEY` for provisioning only. Enable the job after deployment, verify successful executions, and use the deployment protection bypass header if the production endpoint is protected. Keep request/response saving disabled. A request with no or incorrect bearer token must return 401.
 
 ## Failures and rollback
 
-CI failures block deployment. Staged smoke failures leave production domains on the previous build. A newer main commit prevents an older job from promoting. If configuration is missing, fill the Vercel variables or GitHub secrets and rerun the workflow on main. Failed Prisma migrations require diagnosis and explicit recovery before retrying; do not reset the production database.
+Failed CI holds promotion when Deployment Checks are configured. Failed validation, migrations or builds leave the previous production deployment serving. Fix configuration in Vercel and redeploy there; rerunning GitHub CI alone does not create a new Vercel deployment. Diagnose failed Prisma migrations before retrying; never reset the production database.
 
-Migrations run before the production build and can therefore remain applied if build/deploy fails. Keep schema changes compatible with the prior application. Roll back the application using Vercel's previous deployment after checking schema compatibility. Disable `PRODUCTION_DEPLOY_ENABLED` to pause subsequent deployments. Cloudinary-to-R2 asset migration is a separate operation and is never run by this workflow.
+Migrations run during the build, potentially before GitHub verification finishes, and can remain applied even if build or promotion fails. Keep schema changes compatible with the application still serving. Roll back the application using Vercel's previous deployment after checking schema compatibility; schema rollback is separate. Pause Git deployments in Vercel to stop subsequent releases. Cloudinary-to-R2 asset URL migration is separate and never runs automatically during deployment.
