@@ -15,7 +15,7 @@ function runNpm(script, env) {
 export function buildVercel(env = process.env, run = runNpm) {
   if (env.VERCEL_ENV === "production") {
     checkProductionEnv(env);
-    run("db:deploy", { ...env, DATABASE_URL: env.PRODUCTION_DATABASE_URL });
+    run("db:deploy", env);
   }
   run("build", env);
 }

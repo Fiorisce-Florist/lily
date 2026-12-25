@@ -24,7 +24,6 @@ function productionEnv() {
     ...env,
     VERCEL_ENV: "production",
     DATABASE_URL: "postgresql://runtime/db",
-    PRODUCTION_DATABASE_URL: "postgresql://direct/db",
     NEXT_PUBLIC_APP_URL: "https://example.com",
     BETTER_AUTH_URL: "https://example.com",
     R2_PUBLIC_BASE_URL: "https://assets.example.com",
@@ -33,12 +32,12 @@ function productionEnv() {
   };
 }
 
-test("production migrates using the direct connection, then builds using the runtime connection", () => {
+test("production migrates and builds using DATABASE_URL", () => {
   const env = productionEnv();
   const calls = [];
   buildVercel(env, (script, childEnv) => calls.push([script, childEnv.DATABASE_URL]));
   assert.deepEqual(calls, [
-    ["db:deploy", env.PRODUCTION_DATABASE_URL],
+    ["db:deploy", env.DATABASE_URL],
     ["build", env.DATABASE_URL],
   ]);
   assert.equal(env.DATABASE_URL, "postgresql://runtime/db");
@@ -55,7 +54,7 @@ test("preview and local builds never migrate or require production configuration
 test("invalid configuration stops before migrations without exposing values", () => {
   for (const [key, value] of [
     ["AUTH_SECRET", "[SENSITIVE]"],
-    ["PRODUCTION_DATABASE_URL", ""],
+    ["DATABASE_URL", ""],
     ["NEXT_PUBLIC_APP_URL", "private-invalid-value"],
     ["R2_PUBLIC_BASE_URL", "http://example.com"],
   ]) {
